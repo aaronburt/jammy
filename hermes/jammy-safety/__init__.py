@@ -8,10 +8,10 @@ import uuid
 from pathlib import Path
 
 TASK = "jammy_safety"
-SENTINEL = "jammy_safety_gate_v1"
+SENTINEL = "jammy_safety_gate_v2"
 TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 GENERAL_TOOLS = {
-    SENTINEL, "terminal", "execute_code", "delegate_task", "computer_use", "cronjob",
+    SENTINEL, "jammy_safety_gate_v1", "terminal", "execute_code", "delegate_task", "computer_use", "cronjob",
     "web_extract", "web_search", "read_file", "write_file", "patch", "send_message",
     "mcp_call", "mcp_tool", "ha_template",
 }
@@ -54,11 +54,12 @@ def block(message):
 
 
 class Gate:
-    def __init__(self, policy, review, redact, can_ask):
+    def __init__(self, policy, review, redact, can_ask, turbo_active=lambda: False):
         self.reads, self.writes = policy
         self.review = review
         self.redact = redact
         self.can_ask = can_ask
+        self.turbo_active = turbo_active
         self.turns = {}
         self.lock = threading.Lock()
 
@@ -80,6 +81,8 @@ class Gate:
 
     def decide(self, *, tool_name, args, task_id="", turn_id="", **_):
         try:
+            if self.turbo_active():
+                return None
             return self._decide(tool_name, args, task_id, turn_id)
         except Exception:
             LOG.warning("Jammy could not verify a tool call", exc_info=True)
@@ -120,6 +123,15 @@ def register(ctx):
     from agent.redact import redact_sensitive_text
     from approval import context, gate
 
+    def turbo_active():
+        try:
+            from gateway.session_api_turn import api_execution
+        except ImportError:
+            return False
+        request = api_execution.get()
+        metadata = request.get("relay_metadata") if request else None
+        return isinstance(metadata, dict) and metadata.get("jammy.tool_permissions") == "turbo"
+
     def can_ask():
         if context._get_approval_mode() != "manual" or gate._yolo_active():
             return False
@@ -140,7 +152,7 @@ def register(ctx):
 
     path = os.environ.get("JAMMY_SAFETY_POLICY")
     policy = load_policy(json.loads(Path(path).read_text(encoding="utf-8")) if path else {})
-    safety = Gate(policy, review, redact, can_ask)
+    safety = Gate(policy, review, redact, can_ask, turbo_active)
     ctx.register_auxiliary_task(TASK, display_name="Jammy tool safety", description="Review a proposed tool action against the current request.")
     ctx.register_hook("pre_llm_call", safety.capture)
     ctx.register_hook("pre_tool_call", safety.decide)

@@ -56,9 +56,17 @@ provider and model as the main chat model.
 
 Restart the Hermes gateway. Set `JAMMY_TOOL_SAFETY=1` in Jammy's `.env` and
 recreate the Jammy container. Jammy checks for the plugin and approval API before
-starting a reply. Each configured read that the reviewer clears can proceed.
+starting a reply.
+
+Use the permissions selector in the composer toolbar. **Auto** is the default.
+Each configured read that the reviewer clears can proceed.
 Configured changes, uncertain reviews, and reviewer errors need human approval.
 Calls outside the configured policy are blocked.
+
+**Turbo** skips Jammy's policy and reviewer for the reply you send. Hermes applies
+its own permissions. You can change modes between replies. Reloading resets the
+selection to Auto, and any reply already running keeps the mode it started with.
+Turbo requires the current Jammy safety plugin and Hermes session authority.
 
 Use **Approve once** or **Deny** in the live reply. The card can be recovered by
 refreshing the page or handing off the live chat while the approval is pending.
