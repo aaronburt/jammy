@@ -673,7 +673,7 @@ button { cursor: pointer; }
   const EFFORT = { quick: "low", deep: "high", critical: "ultra" }; // Hermes accepts minimal, low, medium, high, xhigh, max, ultra
   const LEVEL_LABELS = { quick: "Quick", deep: "Balanced", critical: "Smart" };
   const QUESTION_FENCE = "\x60\x60\x60jammy-question";
-  const QUESTION_PROMPT = "Use a question card only if the user needs to choose between two to four distinct options that would change what you do next. End the reply with one fenced block labelled jammy-question containing only JSON: {\"question\":\"Which format would you prefer?\",\"options\":[\"Markdown\",\"Plain text\"],\"recommended\":\"Markdown\"}. Make each option a short answer the user could send. Include recommended only when one of the listed answers is a sensible default. Put the question and choices in the block once, with any explanation before it. Ask open-ended questions and requests for missing information in ordinary text when there are no meaningful choices. Skip the block for rhetorical questions and optional follow-up offers.";
+  const QUESTION_PROMPT = "Use a question card only if the user needs to choose between two to four distinct options that would change what you do next. End the reply with this fenced format:\n" + QUESTION_FENCE + "\n{\"question\":\"Which format would you prefer?\",\"options\":[\"Markdown\",\"Plain text\"],\"recommended\":\"Markdown\"}\n\x60\x60\x60\nMake each option a short answer the user could send. Include recommended only when one of the listed answers is a sensible default. Put the question and choices in the block once, with any explanation before it. Ask open-ended questions and requests for missing information in ordinary text when there are no meaningful choices. Skip the block for rhetorical questions and optional follow-up offers.";
   const STARTERS = [
     ["💻", "Check my system", "What's using the most disk space on this machine?"],
     ["🔍", "Research something", "Search the web for the latest on local LLM inference and summarize it."],
@@ -832,7 +832,17 @@ button { cursor: pointer; }
     return preferred ? { options: [preferred, ...options.filter((v) => v !== preferred)], recommended: preferred } : { options };
   }
 
-  function questionFooter(raw, live) {
+  function parseQuestionPayload(payload, bare = false) {
+    let json;
+    try { json = JSON.parse(payload); } catch { return null; }
+    const question = typeof json?.question === "string" ? json.question.replace(/\s+/g, " ").trim() : "";
+    if (!question || question.length > 240 || !Array.isArray(json.options) || json.options.length > 4) return null;
+    if (bare && (!/[?؟？]$/.test(question) || Object.keys(json).some((key) => !["question", "options", "recommended"].includes(key)) ||
+      json.options.some((value) => typeof value !== "string"))) return null;
+    return { question, ...answerOptions(json.options, json.recommended) };
+  }
+
+  function fencedQuestion(raw, live) {
     const offset = raw.lastIndexOf("\n" + QUESTION_FENCE);
     let start = offset >= 0 ? offset + 1 : raw.startsWith(QUESTION_FENCE) ? 0 : -1;
     if (start < 0 && live) {
@@ -843,12 +853,23 @@ button { cursor: pointer; }
     const footer = raw.slice(start);
     if (live && (QUESTION_FENCE.startsWith(footer) || /^\x60{3}jammy-question[ \t]*\r?\n/.test(footer))) return { start };
     const match = /^\x60{3}jammy-question[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}[ \t]*\s*$/.exec(footer);
-    if (!match) return null;
-    let json;
-    try { json = JSON.parse(match[1]); } catch { return null; }
-    const question = typeof json?.question === "string" ? json.question.replace(/\s+/g, " ").trim() : "";
-    if (!question || question.length > 240 || !Array.isArray(json.options) || json.options.length > 4) return null;
-    return { start, question, ...answerOptions(json.options, json.recommended) };
+    const question = match && parseQuestionPayload(match[1]);
+    return question ? { start, ...question } : null;
+  }
+
+  function questionFooter(raw, live) {
+    const fenced = fencedQuestion(raw, live);
+    if (fenced || live) return fenced;
+    const from = Math.max(0, raw.length - 8192);
+    const tail = raw.slice(from).trimEnd();
+    if (!tail.endsWith("}")) return null;
+    for (const match of [...tail.matchAll(/^ {0,3}\{(?=[ \t]*(?:["\r\n]|$))/gm)].reverse()) {
+      const start = from + match.index;
+      if (start && raw[start - 1] !== "\n") continue;
+      const question = parseQuestionPayload(tail.slice(match.index), true);
+      if (question && !inCodeFence(raw.slice(0, start))) return { start, ...question };
+    }
+    return null;
   }
 
   function questionBody(raw, live = false) {
