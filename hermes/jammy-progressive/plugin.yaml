@@ -1,0 +1,3 @@
+name: jammy-progressive
+description: Progressively compact Jammy context while preserving the saved session.
+version: 1.0.0
