@@ -605,6 +605,7 @@ button { cursor: pointer; }
     set(k, v) { try { localStorage.setItem("jammy:" + k, JSON.stringify(v)); } catch {} },
   };
   const onClaudeHost = /(^|\.)claude\.ai$|claudeusercontent|anthropic/i.test(location.hostname);
+  const servedByJammy = false;
   let settings = Object.assign({
     endpoint: "http://127.0.0.1:8642/v1/chat/completions", key: "", model: "hermes-agent",
     persona: true, prompt: DEFAULT_PERSONA, name: "", aiGreet: true, aiFollow: true, thinkView: "auto", keepInHermes: true, showHermes: true, mood: "quick", flavour: "raspberry", demo: onClaudeHost,
@@ -850,7 +851,12 @@ button { cursor: pointer; }
     });
     if (showH && !settings.demo && remote.more && !query) { const m = document.createElement("button"); m.type = "button"; m.className = "hmore"; m.textContent = remote.loading ? "Loading…" : "Show older Hermes sessions"; m.onclick = () => loadRemote(true); nav.appendChild(m); }
   }
-  function open(id) { view = null; activeId = id; save(); renderAll(); if (isPhone()) closeNav(); }
+  function open(id) {
+    view = null; activeId = id; save(); renderAll(); if (isPhone()) closeNav();
+    const c = active(), last = c?.messages.at(-1);
+    if (last?.reply && servedByJammy && !streaming) run(c, last);
+    else if (last && openReply(last)) resyncActive();
+  }
 
   // A Hermes session, opened for reading (and continuing, which copies it into a Jammy chat)
   async function openRemote(s) {
@@ -1295,7 +1301,10 @@ button { cursor: pointer; }
     while (c.messages.length && c.messages[c.messages.length - 1].role === "assistant") c.messages.pop();
     if (c.messages.length) run(c);
   }
-  function stop() { if (streaming) { streaming.userStop = true; streaming.controller.abort(); } }
+  function stop() { if (streaming) { streaming.userStop = true; interrupt(); } }
+  function interrupt() {
+    if (streaming.wake) streaming.wake(); else streaming.controller.abort();
+  }
 
   // ---------- @ picker: attach a past chat or a skill to a message ----------
   // Hermes expands its own @file: / @diff / @git: only in its terminal and messaging paths, never through the API, so Jammy does
@@ -1437,7 +1446,7 @@ button { cursor: pointer; }
     if (!streaming) return;
     const v = input.value.trim(); if (v && canAdd() && !refsBlocked()) enqueue(v, takeRefs());
     if (!pending.length) return;
-    streaming.steer = true; streaming.controller.abort();
+    streaming.steer = true; interrupt();
   }
   function renderQueue() {
     const old = column.querySelector(".queue"); if (old) old.remove();
@@ -1488,23 +1497,28 @@ button { cursor: pointer; }
     return msgs;
   }
 
-  async function run(c) {
+  async function run(c, previous) {
     abortFollow();
-    const ks = keepSid(c);
-    const history = ks.sid && ks.fresh ? foldHistory(buildMessages(c)) : buildMessages(c);
-    const question = turnText(c);
-    const m = { id: uid(), role: "assistant", content: "", t: Date.now(), tt: [] };
-    c.messages.push(m); c.updated = Date.now();
+    const m = previous || { id: uid(), role: "assistant", content: "", t: Date.now(), tt: [] };
+    let sid = c.hid, history, question;
+    if (!previous) {
+      const ks = keepSid(c);
+      sid = ks.sid;
+      history = ks.sid && ks.fresh ? foldHistory(buildMessages(c)) : buildMessages(c);
+      question = turnText(c);
+      if (servedByJammy && !settings.demo) {
+        m.reply = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      c.messages.push(m); c.updated = Date.now();
+    }
     const controller = new AbortController();
-    const t0 = performance.now();
-    streaming = { convId: c.id, msgId: m.id, controller, t0, steer: false, userStop: false };
-    const sid = ks.sid;
+    const info = streaming = { convId: c.id, msgId: m.id, controller, steer: false, userStop: false };
     save(); renderHistory(); renderChat(); updateSend(); scrollDown(true);
 
-    let frame = 0;
+    let frame = 0, recover = false;
     const push = (s) => {
       m.content += s;
-      const now = Date.now(); const parts = parseContent(m.content, true);
+      const now = sink.now ?? Date.now(); const parts = parseContent(m.content, true);
       m.tt.forEach((t) => { if (!t.e && (m.tt.length < parts.toolCount || parts[parts.length - 1].type === "text")) t.e = now; });
       while (m.tt.length < parts.toolCount) m.tt.push({ s: now });
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (activeId === c.id) updateLive(m); });
@@ -1512,31 +1526,158 @@ button { cursor: pointer; }
     const toolCalls = {};
     const sink = {
       sid,
-      think: (s) => { const now = Date.now(); m.reasoning = (m.reasoning || "") + s; m.tk = m.tk ? { s: m.tk.s, e: now } : { s: now, e: now }; if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (activeId === c.id) updateLive(m); }); },
+      think: (s) => { const now = sink.now ?? Date.now(); m.reasoning = (m.reasoning || "") + s; m.tk = m.tk ? { s: m.tk.s, e: now } : { s: now, e: now }; if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (activeId === c.id) updateLive(m); }); },
       full: (s) => { const k = parseContent(m.content, false).toolCount; (m.full || (m.full = {}))[k] = s; },
     };
     try {
-      if (settings.demo) await demoStream(question, push, controller.signal, sink);
+      if (m.reply) await replayReply(m, history, info, push, toolCalls, sink);
+      else if (settings.demo) await demoStream(question, push, controller.signal, sink);
       else await hermesStream(history, push, toolCalls, controller.signal, sink);
     } catch (err) {
       if (err.name === "AbortError") m.stopped = true;
+      else if (err.kind === "reply-missing" && sid && settings.keepInHermes && canApi() && !info.userStop && !info.steer) recover = true;
       else { m.error = explainError(err); settings._ok = false; }
     } finally {
       if (frame) cancelAnimationFrame(frame);
-      const now = Date.now(); m.tt.forEach((t) => { if (!t.e) t.e = now; });
-      m.ms = Math.round(performance.now() - t0);
-      const info = streaming; streaming = null; c.updated = Date.now();
+      const now = sink.ms == null ? Date.now() : m.t + sink.ms;
+      m.tt.forEach((t) => { if (!t.e) t.e = now; });
+      if (!recover) m.ms = now - m.t;
+      delete m.reply;
+      streaming = null; c.updated = Date.now();
       if (sink.kept) { c.kept = true; c.hsync = c.hid; afterKept(c); }
-      const next = takeQueue(c, m, info);
+      const next = takeQueue(c, m, recover ? { userStop: true } : info);
       save();
       if (next) run(c);
       else {
         if (activeId === c.id) renderChat();
         startFollowups(c, m);
         renderHistory(); updateSend(); input.focus();
-        if (m.error) setPresence("err", "That didn't work", "see the message for details");
+        if (recover) { setPresence(""); if (activeId === c.id) resyncActive(); }
+        else if (m.error) setPresence("err", "That didn't work", "see the message for details");
         else setPresence("", m.stopped ? "Stopped" : "All done", `${secs(m.ms)} · ${toolsOf(m).length} tool${toolsOf(m).length === 1 ? "" : "s"}`);
       }
+    }
+  }
+
+  function chatRequest(messages, signal) {
+    const effort = EFFORT[settings.mood] || "low";
+    return {
+      method: "POST", signal,
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + settings.key, "Accept": "text/event-stream" },
+      body: JSON.stringify({ model: settings.model || "hermes-agent", messages, stream: true, reasoning_effort: effort, model_options: { reasoning_effort: effort } }),
+    };
+  }
+
+  const replyHttp = (status, message = "") => Object.assign(new Error(message), { kind: "http", status });
+  const jammyHttp = (status) => new Error("Jammy's reply service returned HTTP " + status + ".");
+  const replyMissing = () => Object.assign(new Error("Jammy no longer has this live reply."), { kind: "reply-missing" });
+
+  async function replayReply(m, messages, info, push, toolCalls, sink) {
+    const path = "/api/reply";
+    const headers = { "X-Jammy-Reply": m.reply };
+    let connection, offset = 0, delay = 500, missing = 0, cancelled = false;
+    let status, sse, payload = "";
+    const parse = sseReader(push, toolCalls, sink);
+    const wake = info.wake = () => connection?.abort();
+    const foreground = () => { if (!document.hidden) wake(); };
+    const restored = (e) => { if (e.persisted) wake(); };
+    document.addEventListener("visibilitychange", foreground);
+    addEventListener("online", wake);
+    addEventListener("pageshow", restored);
+    try {
+      if (messages) {
+        const start = new AbortController();
+        const timer = setTimeout(() => start.abort(), 30000);
+        const init = chatRequest(messages, start.signal);
+        Object.assign(init.headers, headers);
+        if (sink.sid && !sidOff) init.headers["X-Hermes-Session-Id"] = sink.sid;
+        let response;
+        try { response = await fetch(path, init).catch(() => null); }
+        finally { clearTimeout(timer); }
+        if (response && !response.ok && response.status < 500) throw jammyHttp(response.status);
+      }
+      for (;;) {
+        connection = new AbortController();
+        let timer, reader;
+        const heartbeat = () => {
+          clearTimeout(timer);
+          timer = setTimeout(wake, 30000);
+        };
+        const request = (url, method) => {
+          heartbeat();
+          return fetch(url, { method, headers, signal: connection.signal }).catch(() => null);
+        };
+        try {
+          let check = true;
+          if ((info.userStop || info.steer) && !cancelled) {
+            const stopped = await request(path, "DELETE");
+            if (stopped?.ok) cancelled = true;
+            else if (stopped && stopped.status !== 404 && stopped.status < 500) throw jammyHttp(stopped.status);
+            check = cancelled || stopped?.status === 404;
+          }
+          const res = check && await request(path + "?offset=" + offset, "GET");
+          if (res?.status === 404) {
+            if (offset || ++missing >= 4) throw replyMissing();
+          } else if (res?.ok && (info.userStop || info.steer) && !cancelled) {
+            res.body?.cancel().catch(() => {});
+          } else if (res?.ok) {
+            if (!res.headers.get("content-type")?.includes("text/event-stream") || !res.body) throw replyMissing();
+            missing = 0;
+            reader = res.body.getReader();
+            const decode = new TextDecoder();
+            let buffer = "";
+            for (;;) {
+              const { value, done } = await reader.read().catch(() => ({ done: true }));
+              if (done) break;
+              heartbeat();
+              buffer += decode.decode(value, { stream: true });
+              let end;
+              while ((end = buffer.indexOf("\n")) !== -1) {
+                const row = buffer.slice(0, end);
+                buffer = buffer.slice(end + 1);
+                if (!row.startsWith("data: ")) continue;
+                const event = JSON.parse(row.slice(6));
+                offset++;
+                delay = 500;
+                if (event.type === "start") {
+                  ({ status, sse } = event);
+                  if (status >= 200 && status < 300) {
+                    m.content = ""; m.tt = []; delete m.reasoning; delete m.tk; delete m.full;
+                    settings._ok = true; sink.kept = event.kept;
+                    if (event.rejected) sidOff = true;
+                  }
+                } else if (event.type === "data") {
+                  sink.now = m.t + event.ms;
+                  if (status < 200 || status >= 300) payload = (payload + event.text).slice(0, 400);
+                  else if (sse) parse(event.text);
+                  else payload += event.text;
+                } else {
+                  sink.ms = event.ms;
+                  sink.now = m.t + event.ms;
+                  if (event.type === "stopped") {
+                    if (sse && status >= 200 && status < 300) parse("", true);
+                    m.stopped = true;
+                  } else if (status && (status < 200 || status >= 300)) throw replyHttp(status, payload);
+                  else if (event.type === "error") throw new Error(event.message);
+                  else if (sse) parse("", true);
+                  else readCompletion(JSON.parse(payload), push, sink);
+                  return;
+                }
+              }
+            }
+          } else if (res && res.status < 500) throw jammyHttp(res.status);
+        } finally {
+          clearTimeout(timer);
+          reader?.cancel().catch(() => {});
+        }
+        if (connection.signal.aborted && (info.userStop || info.steer) && !cancelled) continue;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 3000);
+      }
+    } finally {
+      document.removeEventListener("visibilitychange", foreground);
+      removeEventListener("online", wake);
+      removeEventListener("pageshow", restored);
     }
   }
 
@@ -1544,28 +1685,41 @@ button { cursor: pointer; }
     if (!settings.key) throw Object.assign(new Error("nokey"), { kind: "nokey" });
     let res;
     try {
-      const out = await hfetch(settings.endpoint, {
-        method: "POST", signal,
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + settings.key, "Accept": "text/event-stream" },
-        body: JSON.stringify({ model: settings.model || "hermes-agent", messages, stream: true, reasoning_effort: EFFORT[settings.mood] || "low", model_options: { reasoning_effort: EFFORT[settings.mood] || "low" } }), // Hermes reads model_options.reasoning_effort; the top-level field is ignored by its API server
-      }, sink.sid);
+      const out = await hfetch(settings.endpoint, chatRequest(messages, signal), sink.sid);
       res = out.res; sink.sid = out.sid;
     } catch (e) { if (e.name === "AbortError") throw e; throw Object.assign(new Error(e.message), { kind: "network" }); }
-    if (!res.ok) { let body = ""; try { body = await res.text(); } catch {} throw Object.assign(new Error(body.slice(0, 400)), { kind: "http", status: res.status }); }
+    if (!res.ok) { let body = ""; try { body = await res.text(); } catch {} throw replyHttp(res.status, body.slice(0, 400)); }
     settings._ok = true; if (sink.sid) sink.kept = true;
     const ctype = res.headers.get("content-type") || "";
-    if (!ctype.includes("event-stream") || !res.body) { const j = await res.json(); const msg = j.choices?.[0]?.message || {}; const r = msg.reasoning_content || msg.reasoning; if (typeof r === "string" && r) sink.think(r); push(msg.content || ""); return; }
-    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    if (!ctype.includes("event-stream") || !res.body) { readCompletion(await res.json(), push, sink); return; }
+    const reader = res.body.getReader(), dec = new TextDecoder(), parse = sseReader(push, toolCalls, sink);
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.search(/\r?\n\r?\n/)) !== -1) {
-        const block = buf.slice(0, idx); buf = buf.slice(idx).replace(/^\r?\n\r?\n/, "");
-        if (handleEvent(block, push, toolCalls, sink) === "done") return;
-      }
+      if (parse(dec.decode(value, { stream: true }))) { reader.cancel().catch(() => {}); return; }
     }
-    if (buf.trim()) handleEvent(buf, push, toolCalls, sink);
+    parse(dec.decode(), true);
+  }
+
+  function readCompletion(json, push, sink) {
+    const msg = json.choices?.[0]?.message || {}, reasoning = msg.reasoning_content || msg.reasoning;
+    if (typeof reasoning === "string" && reasoning) sink.think(reasoning);
+    push(msg.content || "");
+  }
+
+  function sseReader(push, toolCalls, sink) {
+    let buffer = "", finished = false;
+    return (text, flush) => {
+      if (finished) return true;
+      buffer += text;
+      let gap;
+      while ((gap = /\r?\n\r?\n/.exec(buffer))) {
+        const block = buffer.slice(0, gap.index);
+        buffer = buffer.slice(gap.index + gap[0].length);
+        if (handleEvent(block, push, toolCalls, sink) === "done") return (finished = true);
+      }
+      if (flush && buffer.trim()) handleEvent(buffer, push, toolCalls, sink);
+      return false;
+    };
   }
 
   function handleEvent(block, push, toolCalls, sink) {
@@ -1690,9 +1844,6 @@ button { cursor: pointer; }
   });
 
   // ---------- Resync with Hermes after a reload ----------
-  // A reload (or a container restart) while a reply is streaming leaves an empty or half reply in the browser, while Hermes
-  // finishes the turn on its own. So: for the open chat, read its Hermes session, find the last message I sent in it, and
-  // take whatever Hermes has after that: the finished reply, or turns that were added from somewhere else.
   let resyncTimer = 0, lastResync = 0;
   const tailFor = (h, text) => { for (let k = h.length - 1; k >= 0; k--) { const t = h[k].content.trim(); if (h[k].role === "user" && (t === text || t.endsWith("\n\n" + text))) return k; } return -1; };
   const openReply = (m) => !m || (m.role === "assistant" && !m.ms && !m.error && !m.stopped);
@@ -1717,6 +1868,7 @@ button { cursor: pointer; }
     const c = convs.find((x) => x.id === activeId);
     if (!c || view || streaming || !c.hid || c.fork || settings.demo || !settings.keepInHermes || !canApi()) return;
     const last = c.messages[c.messages.length - 1], count = c.messages.length;
+    if (last?.reply) return;
     let h;
     try { h = normMessages(await hermesApi("GET", `/sessions/${encodeURIComponent(c.hid)}/messages?inline_images=false`)); }
     catch (e) { if (e.status === 404 && last && openReply(last) && last.role === "assistant") { last.waiting = false; last.stopped = true; save(); renderChat(); } return; }
@@ -1734,7 +1886,8 @@ button { cursor: pointer; }
   input.value = store.get("draft", ""); autosize();
   renderAll();
   loadRemote();
-  resyncActive();
+  const pendingChat = servedByJammy && (convs.find((c) => c.id === activeId && c.messages.at(-1)?.reply) || convs.find((c) => c.messages.at(-1)?.reply));
+  if (pendingChat) run(pendingChat, pendingChat.messages.at(-1)); else resyncActive();
 })();
 </script>
 </body>

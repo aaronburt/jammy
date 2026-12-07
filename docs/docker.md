@@ -91,10 +91,17 @@ empty and let your reverse proxy send the Authorization header.
   longer contains the text it patches, so a future page edit can't silently
   break it.
 - `/v1/*` (GET and POST) is forwarded to `HERMES_URL`. The response is passed
-  through as it arrives, so streaming works, and closing the tab or pressing
-  Stop closes the connection to Hermes too. Bodies are capped at 20 MB. The
-  query string and the `X-Hermes-Session-Id` header are passed on.
-- History uses four routes and nothing else under `/api`: `GET /api/sessions`,
+  through as it arrives. Bodies are capped at 20 MiB. The query string and the
+  `X-Hermes-Session-Id` header are passed on.
+- The Jammy page starts live replies through `/api/reply`. The server keeps each
+  Hermes stream open while the browser is away and streams missed updates when
+  it returns. Stop and Steer now explicitly close that reply's upstream
+  connection. Active replies are capped at one hour and 4 MiB of buffered
+  output. Completed replies are kept in memory for up to 30 minutes, with older
+  replies evicted when the server reaches 32 buffered replies. A container
+  restart clears the live buffer. Jammy can still check Hermes history for
+  completed replies when that setting is enabled.
+- History uses four routes: `GET /api/sessions`,
   `GET /api/sessions/<id>/messages`, `PATCH /api/sessions/<id>` (rename) and
   `DELETE /api/sessions/<id>`. Rename and delete only work for sessions whose id
   starts with `jammy-`, i.e. chats Jammy started, so the page can never delete a
