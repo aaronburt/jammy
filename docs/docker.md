@@ -101,6 +101,15 @@ empty and let your reverse proxy send the Authorization header.
   replies evicted when the server reaches 32 buffered replies. A container
   restart clears the live buffer. Jammy can still check Hermes history for
   completed replies when that setting is enabled.
+- **Continue on another device** uses the same Jammy address on both devices.
+  Jammy holds a copy of the current chat and its attached files in memory for
+  10 minutes, up to 16 MiB per link. The receiving browser saves the chat locally
+  and reconnects to any live reply on the server. Generate a fresh link to hand
+  off changes made after that transfer.
+- The composer accepts up to four files per message and 8 MiB total. UTF-8 text
+  files may be up to 64 KiB each. PNG, JPEG, WebP, and GIF images may be up to
+  4 MiB each. Text files are sent as message context. Images require Hermes and
+  a model that accept image input.
 - History uses four routes: `GET /api/sessions`,
   `GET /api/sessions/<id>/messages`, `PATCH /api/sessions/<id>` (rename) and
   `DELETE /api/sessions/<id>`. Rename and delete only work for sessions whose id
