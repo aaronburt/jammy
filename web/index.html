@@ -369,6 +369,8 @@ button { cursor: pointer; }
 .question-card h3 { margin: 0; font-size: 15px; line-height: 1.4; font-weight: 650; overflow-wrap: anywhere; }
 .question-options { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
 .question-options .btn { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.question-options .recommended-option { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; border-color: var(--accent); background: var(--accent-soft); }
+.question-options .recommendation { color: var(--accent); font-size: 11.5px; }
 .question-options .write-reply { background: transparent; border-color: transparent; color: var(--muted); }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
@@ -671,7 +673,7 @@ button { cursor: pointer; }
   const EFFORT = { quick: "low", deep: "high", critical: "ultra" }; // Hermes accepts minimal, low, medium, high, xhigh, max, ultra
   const LEVEL_LABELS = { quick: "Quick", deep: "Balanced", critical: "Smart" };
   const QUESTION_FENCE = "\x60\x60\x60jammy-question";
-  const QUESTION_PROMPT = "When you need the user to make a choice or give information before you continue, end the reply with one question in a fenced block labelled jammy-question. Put only JSON in the block: {\"question\":\"Which format would you prefer?\",\"options\":[\"Markdown\",\"Plain text\"]}. Use two to four short options when there are natural choices. Use an empty options array for a free-text answer. Put the question in the block once, with any explanation before it. Skip the block for rhetorical questions, optional follow-up offers, and answers that need no input.";
+  const QUESTION_PROMPT = "Use a question card only if the user needs to choose between two to four distinct options that would change what you do next. End the reply with this fenced format:\n" + QUESTION_FENCE + "\n{\"question\":\"Which format would you prefer?\",\"options\":[\"Markdown\",\"Plain text\"],\"recommended\":\"Markdown\"}\n\x60\x60\x60\nMake each option a short answer the user could send. Include recommended only when one of the listed answers is a sensible default. Put the question and choices in the block once, with any explanation before it. Ask open-ended questions and requests for missing information in ordinary text when there are no meaningful choices. Skip the block for rhetorical questions and optional follow-up offers.";
   const STARTERS = [
     ["💻", "Check my system", "What's using the most disk space on this machine?"],
     ["🔍", "Research something", "Search the web for the latest on local LLM inference and summarize it."],
@@ -822,13 +824,25 @@ button { cursor: pointer; }
     return !!open;
   }
 
-  function answerOptions(values) {
-    const clean = values.filter((v) => typeof v === "string").map((v) => v.replace(/\s+/g, " ").trim()).filter((v) => v && v.length <= 100);
-    const unique = [...new Map(clean.map((v) => [v.toLowerCase(), v])).values()];
-    return unique.length > 1 ? unique : [];
+  function answerOptions(values, recommended) {
+    const key = (value) => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+    const clean = values.map(key).filter((v) => v && v.length <= 100);
+    const options = [...new Map(clean.map((v) => [v.toLowerCase(), v])).values()];
+    const preferred = options.length > 1 ? options.find((v) => v.toLowerCase() === key(recommended).toLowerCase()) : undefined;
+    return preferred ? { options: [preferred, ...options.filter((v) => v !== preferred)], recommended: preferred } : { options };
   }
 
-  function questionFooter(raw, live) {
+  function parseQuestionPayload(payload, bare = false) {
+    let json;
+    try { json = JSON.parse(payload); } catch { return null; }
+    const question = typeof json?.question === "string" ? json.question.replace(/\s+/g, " ").trim() : "";
+    if (!question || question.length > 240 || !Array.isArray(json.options) || json.options.length > 4) return null;
+    if (bare && (!/[?؟？]$/.test(question) || Object.keys(json).some((key) => !["question", "options", "recommended"].includes(key)) ||
+      json.options.some((value) => typeof value !== "string"))) return null;
+    return { question, ...answerOptions(json.options, json.recommended) };
+  }
+
+  function fencedQuestion(raw, live) {
     const offset = raw.lastIndexOf("\n" + QUESTION_FENCE);
     let start = offset >= 0 ? offset + 1 : raw.startsWith(QUESTION_FENCE) ? 0 : -1;
     if (start < 0 && live) {
@@ -839,12 +853,23 @@ button { cursor: pointer; }
     const footer = raw.slice(start);
     if (live && (QUESTION_FENCE.startsWith(footer) || /^\x60{3}jammy-question[ \t]*\r?\n/.test(footer))) return { start };
     const match = /^\x60{3}jammy-question[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}[ \t]*\s*$/.exec(footer);
-    if (!match) return null;
-    let json;
-    try { json = JSON.parse(match[1]); } catch { return null; }
-    const question = typeof json?.question === "string" ? json.question.replace(/\s+/g, " ").trim() : "";
-    if (!question || question.length > 240 || !Array.isArray(json.options) || json.options.length > 4) return null;
-    return { start, question, options: answerOptions(json.options) };
+    const question = match && parseQuestionPayload(match[1]);
+    return question ? { start, ...question } : null;
+  }
+
+  function questionFooter(raw, live) {
+    const fenced = fencedQuestion(raw, live);
+    if (fenced || live) return fenced;
+    const from = Math.max(0, raw.length - 8192);
+    const tail = raw.slice(from).trimEnd();
+    if (!tail.endsWith("}")) return null;
+    for (const match of [...tail.matchAll(/^ {0,3}\{(?=[ \t]*(?:["\r\n]|$))/gm)].reverse()) {
+      const start = from + match.index;
+      if (start && raw[start - 1] !== "\n") continue;
+      const question = parseQuestionPayload(tail.slice(match.index), true);
+      if (question && !inCodeFence(raw.slice(0, start))) return { start, ...question };
+    }
+    return null;
   }
 
   function questionBody(raw, live = false) {
@@ -852,7 +877,8 @@ button { cursor: pointer; }
     if (!footer) return raw;
     const body = raw.slice(0, footer.start);
     if (live) return body;
-    return body + footer.question + (footer.options.length ? "\n\n" + footer.options.map((v, i) => (i + 1) + ". " + v).join("\n") : "");
+    const options = footer.options.map((v, i) => (i + 1) + ". " + v + (v === footer.recommended ? " (recommended)" : ""));
+    return body + footer.question + (options.length ? "\n\n" + options.join("\n") : "");
   }
 
   function replyQuestion(raw) {
@@ -860,10 +886,15 @@ button { cursor: pointer; }
     if (footer) return footer;
     const lines = raw.trimEnd().split("\n");
     const options = [];
+    let recommended;
+    const recommendation = /^recommended:\s*|\s+(?:\(recommended\)|[—–-]\s*recommended)[.!]?$/i;
     while (lines.length && options.length < 5) {
       const choice = /^\s*(?:\d{1,2}[.)]|[A-D][.)]|[-*])\s+(.+)$/.exec(lines.at(-1));
       if (!choice) break;
-      options.unshift(choice[1].trim().replace(/\*\*([^*]+)\*\*/g, "$1"));
+      const label = choice[1].trim().replace(/\*\*([^*]+)\*\*/g, "$1");
+      const option = label.replace(recommendation, "").trim();
+      if (option !== label) recommended = option;
+      options.unshift(option);
       lines.pop();
     }
     while (lines.length && !lines.at(-1).trim()) lines.pop();
@@ -872,7 +903,8 @@ button { cursor: pointer; }
     const question = line.trim().replace(/^#{1,6}\s+|^\*{1,2}|\*{1,2}$/g, "");
     if (!/[?؟？]$/.test(question) || question.length > 240 || options.length > 4 || !/^[\p{L}\p{N}¿“"']/u.test(question) || inCodeFence(lines.slice(0, -1).join("\n"))) return null;
     const start = lines.slice(0, -1).reduce((index, row) => index + row.length + 1, 0);
-    return { start, question, options: answerOptions(options) };
+    const choosing = /\b(?:which|what)\b.*\b(?:prefer|pick|choose|select|want|like)\b|\b(?:would|do)\s+you\s+(?:like|prefer|want)\b|\b(?:should|shall)\s+(?:we|i)\s+(?:use|try|choose|go|start|pick|select|proceed|continue|take|set|do|change)\b/i.test(question);
+    return { start, question, ...answerOptions(choosing || recommended ? options : [], recommended) };
   }
 
   // ---------- Presence ----------
@@ -1268,9 +1300,10 @@ button { cursor: pointer; }
     box.innerHTML = "";
     const a = stripTools(m.content || "");
     const show = d.classList.contains("last") && !c.readonly && streaming?.msgId !== m.id && !m.reply && !m.error && !m.stopped && !m.waiting;
-    const question = show ? replyQuestion(m.content || "") : null;
+    const prompt = show ? replyQuestion(m.content || "") : null;
+    const question = prompt?.options.length > 1 ? prompt : null;
     box.classList.toggle("question-card", !!question);
-    box.hidden = !show || (!question && !a);
+    box.hidden = !show || (!question && (!!prompt || !a));
     if (box.hidden) return;
     box.setAttribute("role", "group");
     if (question) {
@@ -1284,11 +1317,18 @@ button { cursor: pointer; }
       const choices = document.createElement("div");
       choices.className = "question-options";
       for (const option of question.options) {
-        choices.appendChild(actionButton(option, () => {
+        const button = actionButton(option, () => {
           if (active() !== c || c.messages.at(-1) !== m) return;
           if (streaming || input.value.trim() || attachments.length) setDraft(option, true);
           else send(option, []);
-        }));
+        });
+        if (option === question.recommended) {
+          button.classList.add("recommended-option");
+          const label = textElement("span", "Recommended");
+          label.className = "recommendation";
+          button.appendChild(label);
+        }
+        choices.appendChild(button);
       }
       const custom = actionButton("Write a reply", () => input.focus());
       custom.classList.add("write-reply");
@@ -1374,7 +1414,7 @@ button { cursor: pointer; }
     const raw = m.content || "";
     const pendingReply = live || !!m.reply;
     const question = isLast && !pendingReply && !m.error && !m.stopped && !m.waiting ? replyQuestion(raw) : null;
-    const parts = parseContent(question ? raw.slice(0, question.start) : questionBody(raw, pendingReply), live);
+    const parts = parseContent(question?.options.length > 1 ? raw.slice(0, question.start) : questionBody(raw, pendingReply), live);
     const tt = m.tt || [];
     const oldBody = partsEl.querySelector(".thought .body");
     const kept = oldBody ? { top: oldBody.scrollTop, end: oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight < 30 } : null;

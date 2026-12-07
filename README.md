@@ -8,7 +8,7 @@ A chat window for a Hermes agent, with a jam-jar personality. One small Rust (Ro
 - **Live replies** keep running on the Jammy server if the browser disconnects. Jammy automatically catches up when the tab returns or reloads, even with Hermes history turned off.
 - **Continue on another device** creates a link in the chat header. Open it on your other device within 10 minutes to pick up the chat, its attached files, and any live reply. Each link can be claimed by one browser.
 - **File attachments** accept UTF-8 text files and PNG, JPEG, WebP, or GIF images. Use the paperclip, paste a screenshot, or drop files on the composer. Image input requires a compatible Hermes setup.
-- **Question cards** let you tap an answer or write your own when Jammy asks for input. If you already have a draft or attachments, tapping an answer adds the choice to your draft for review.
+- **Question cards** appear when Jammy offers distinct choices. Tap an option, including its recommendation when available, or write your own reply. If you already have a draft or attachments, tapping an answer adds the choice to your draft for review.
 - **Chat tools** include saved tasks, a preview of the next message's attachments, and an editable summary for starting a fresh chat. Saved tasks keep a prompt, thinking level, and optional Hermes skill in the browser.
 - **Reply actions** let you download replies as Markdown, save individual code blocks, or quote selected text into the composer.
 - **Auto-compact** keeps recent messages in full and progressively reduces older model context. Set it up with the [Jammy context engine for Hermes](docs/auto-compact.md).
