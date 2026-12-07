@@ -1,0 +1,3 @@
+name: jammy-safety
+description: Review Jammy tool calls against a host-owned policy and request one-time approval.
+version: 1.0.0

@@ -12,6 +12,7 @@ extern crate rocket;
 
 mod handoff;
 mod replies;
+mod safety;
 
 use futures_util::TryStreamExt;
 use rocket::data::{Data, ToByteUnit};
@@ -31,9 +32,11 @@ struct Config {
     model: Option<String>,
     page: Arc<str>,
     client: reqwest::Client,
+    tool_safety: bool,
 }
 
 /// Request headers we may forward to Hermes.
+#[derive(Clone)]
 struct Fwd {
     authorization: Option<String>,
     content_type: Option<String>,
@@ -77,9 +80,10 @@ impl<'r> FromRequest<'r> for Fwd {
 
 /// Patch the page: default endpoint -> same origin, and tell it whether the
 /// server holds the key. Fails at startup if the page changed shape.
-fn patch_page(html: &str) -> Result<String, String> {
+fn patch_page(html: &str, tool_safety: bool) -> Result<String, String> {
     let mut s = html.replace("\r\n", "\n");
-    let swaps: [(&str, &str); 7] = [
+    let safety = format!("const toolSafety = {tool_safety};");
+    let swaps: [(&str, &str); 8] = [
         // Endpoint and key come from .env on the server, so the page never
         // holds them: hide those two Settings fields.
         (
@@ -107,6 +111,7 @@ fn patch_page(html: &str) -> Result<String, String> {
             "const servedByJammy = false;",
             "const servedByJammy = true;",
         ),
+        ("const toolSafety = false;", &safety),
         (
             "</head>",
             "<style>[hidden]{display:none!important}</style>\n</head>",
@@ -223,6 +228,12 @@ async fn v1_post(
     data: Data<'_>,
     cfg: &State<Config>,
 ) -> Result<Proxied, (Status, String)> {
+    if cfg.tool_safety && path.file_name().is_some_and(|name| name == "approval") {
+        return Err((Status::Forbidden, "Use the approval card in the live reply.".into()));
+    }
+    if cfg.tool_safety {
+        safety::check(&fwd, cfg).await.map_err(|message| (Status::ServiceUnavailable, message))?;
+    }
     let body = data
         .open(20.mebibytes())
         .into_bytes()
@@ -286,7 +297,8 @@ fn rocket() -> _ {
         eprintln!("jammy: can't read {page_path}: {e}");
         std::process::exit(1);
     });
-    let page = patch_page(&raw).unwrap_or_else(|e| {
+    let tool_safety = std::env::var("JAMMY_TOOL_SAFETY").as_deref() == Ok("1");
+    let page = patch_page(&raw, tool_safety).unwrap_or_else(|e| {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
@@ -306,10 +318,10 @@ fn rocket() -> _ {
         .merge(("port", std::env::var("ROCKET_PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8080)))
         .merge(("log_level", "normal"));
     rocket::custom(figment)
-        .manage(Config { upstream, key, model, page: page.into(), client })
+        .manage(Config { upstream, key, model, page: page.into(), client, tool_safety })
         .mount("/", routes![index, healthz, v1_get, v1_post, sessions_list, session_messages, session_rename, session_delete])
         .manage(replies::Replies::default())
-        .mount("/api/reply", routes![replies::start, replies::read, replies::stop])
+        .mount("/api/reply", routes![replies::start, replies::read, replies::stop, replies::decide])
         .manage(handoff::Handoffs::default())
         .mount("/api/handoff", routes![handoff::create, handoff::claim])
 }

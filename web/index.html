@@ -217,6 +217,7 @@ button { cursor: pointer; }
 .msg.user:hover .edit, .msg.user .edit:focus-visible { opacity: 1; }
 .user-actions { display: flex; align-items: center; gap: 4px; }
 .msg.user .pin-context { border: 0; background: none; color: var(--muted); font-size: 12px; min-height: 32px; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; }
+.msg.user .branch-action { border: 0; background: none; color: var(--muted); font-size: 12px; min-height: 32px; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; }
 .msg .pin-context[aria-pressed="true"] { color: var(--accent); }
 .msg .pin-context:disabled { opacity: .45; cursor: default; }
 .msg.bot > .jam { width: 34px; height: 34px; flex: none; }
@@ -228,6 +229,7 @@ button { cursor: pointer; }
 .msg.bot:hover .foot button, .msg.bot.last .foot button, .foot button:focus-visible { opacity: 1; }
 .foot .pin-context[aria-pressed="true"] { opacity: 1; }
 @media (hover: none) { .foot .pin-context:not(:disabled) { opacity: 1; } }
+@media (hover: none) { .msg .branch-action { min-height: 44px; opacity: 1; } }
 .foot button:hover { color: var(--fg); background: var(--accent-soft); }
 
 .md { overflow-wrap: anywhere; min-width: 0; font-size: 15.5px; }
@@ -372,6 +374,11 @@ button { cursor: pointer; }
 .question-options .recommended-option { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; border-color: var(--accent); background: var(--accent-soft); }
 .question-options .recommendation { color: var(--accent); font-size: 11.5px; }
 .question-options .write-reply { background: transparent; border-color: transparent; color: var(--muted); }
+.approvals { display: grid; gap: 10px; margin-top: 12px; }
+.approval-card { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.approval-card h3 { margin: 0; font-size: 15px; line-height: 1.4; }
+.approval-card pre { margin: 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.approval-card .approval-error { margin: 0; color: var(--muted); font-size: 13px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* Messages sent while Jammy is still replying wait here */
@@ -499,6 +506,7 @@ button { cursor: pointer; }
     <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 7H5v6h5v-6Zm0 6c0 2.5-1.5 4-4 4m13-10h-5v6h5v-6Zm0 6c0 2.5-1.5 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 9v6m0 0c0-5 2-8 9-8"/><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="7" r="3"/></g></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="m15 4 5 5-3 1-2 4v3l-3 1-6-6 1-3h3l4-2 1-3ZM5 19l4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></g></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></g></symbol>
@@ -619,6 +627,10 @@ button { cursor: pointer; }
     </div>
     <div class="row"><button class="btn" type="button" id="testBtn">Test connection</button></div>
     <div class="test-out" id="testOut" hidden></div>
+    <div class="field" id="toolSafetyStatus" hidden>
+      <b>Tool safety is on</b>
+      <span class="help">Hermes checks proposed actions against the server policy. When an action needs your approval, a card appears in the live reply.</span>
+    </div>
     <label class="switch"><input type="checkbox" id="sDemo"><div><b>Demo mode</b><span>Canned replies with sample tool activity. No server needed.</span></div></label>
     <div class="group">History</div>
     <label class="switch"><input type="checkbox" id="sKeep"><div><b>Keep Jammy chats in Hermes</b><span>Tags every chat Jammy starts with its own Hermes session (named <code>jammy-…</code>). Hermes keeps it, and History can tell which chats began here. Needs a Hermes with the sessions API.</span></div></label>
@@ -710,6 +722,7 @@ button { cursor: pointer; }
   };
   const onClaudeHost = /(^|\.)claude\.ai$|claudeusercontent|anthropic/i.test(location.hostname);
   const servedByJammy = false;
+  const toolSafety = false;
   let settings = Object.assign({
     endpoint: "http://127.0.0.1:8642/v1/chat/completions", key: "", model: "hermes-agent",
     persona: true, prompt: DEFAULT_PERSONA, name: "", aiGreet: true, aiFollow: true, thinkView: "auto", keepInHermes: true, showHermes: true, autoCompact: false, compactKeep: 20, mood: "quick", flavour: "raspberry", demo: onClaudeHost,
@@ -1393,11 +1406,13 @@ button { cursor: pointer; }
       if (lastUser && !streaming && !conv.readonly) { const e = document.createElement("button"); e.type = "button"; e.className = "edit"; e.textContent = "Edit"; e.onclick = () => editFrom(conv, idx); actions.appendChild(e); }
       const pin = pinAction(conv, m);
       if (pin) actions.appendChild(pin);
+      const branch = branchAction(conv, m);
+      if (branch) actions.appendChild(branch);
       if (actions.childElementCount) d.appendChild(actions);
       return d;
     }
     d.className = "msg bot" + (isLast ? " last" : "");
-    d.innerHTML = `${jam()}<div class="mbody"><div class="parts"></div><div class="foot"></div><div class="follow" hidden></div></div>`;
+    d.innerHTML = `${jam()}<div class="mbody"><div class="parts"></div><div class="approvals" aria-live="polite" hidden></div><div class="foot"></div><div class="follow" hidden></div></div>`;
     fillBot(d, m, isLast && !conv.readonly); fillFollow(d, m, conv);
     return d;
   }
@@ -1463,13 +1478,18 @@ button { cursor: pointer; }
       partsEl.appendChild(list);
     });
     if (thoughtBody && live && thoughtBody.clientHeight) thoughtBody.scrollTop = !kept || kept.end ? thoughtBody.scrollHeight : kept.top;
-    if (live && (parts.length ? parts[parts.length - 1].type === "tools" : !thoughtBody)) { const t = document.createElement("div"); t.className = "typing"; t.setAttribute("aria-label", "Jammy is working"); t.innerHTML = "<i></i><i></i><i></i>"; partsEl.appendChild(t); }
+    const approvals = live ? streaming.approvals : null;
+    if (live && !approvals?.size && (parts.length ? parts[parts.length - 1].type === "tools" : !thoughtBody)) { const t = document.createElement("div"); t.className = "typing"; t.setAttribute("aria-label", "Jammy is working"); t.innerHTML = "<i></i><i></i><i></i>"; partsEl.appendChild(t); }
     if (m.waiting && !live) { const w = document.createElement("div"); w.className = "stopped"; w.textContent = "↻ checking Hermes for this reply…"; partsEl.appendChild(w); const t = document.createElement("div"); t.className = "typing"; t.innerHTML = "<i></i><i></i><i></i>"; partsEl.appendChild(t); }
     if (m.resynced && !live) { const w = document.createElement("div"); w.className = "stopped"; w.textContent = "↻ picked up from Hermes after a reload"; partsEl.appendChild(w); }
     if (m.stopped) { const s = document.createElement("div"); s.className = "stopped"; s.textContent = m.steered ? "↪ interrupted to take your new messages" : "■ stopped"; partsEl.appendChild(s); }
     if (m.error) { const e = document.createElement("div"); e.className = "err-card"; e.innerHTML = m.error; partsEl.appendChild(e); }
     setJam(d.querySelector(":scope > .jam"), state);
-    if (live) setPresence(state);
+    if (live) {
+      renderApprovals(d.querySelector(".approvals"), m, approvals);
+      if (approvals.size) setPresence("think", "Waiting for approval", "Review the tool action in this reply.");
+      else setPresence(state);
+    }
 
     const foot = d.querySelector(".foot"); foot.innerHTML = "";
     if (live) return;
@@ -1487,13 +1507,72 @@ button { cursor: pointer; }
       const pin = pinAction(active(), m);
       if (pin) foot.appendChild(pin);
     }
+    const branch = branchAction(active(), m);
+    if (branch) foot.appendChild(branch);
     if (isLast) { const re = document.createElement("button"); re.type = "button"; re.innerHTML = `<svg width="14" height="14"><use href="#i-redo"/></svg>Regenerate`; re.onclick = regenerate; foot.appendChild(re); }
+  }
+
+  const approvalKey = (event) => event.id + ":" + (event.generation ?? "");
+  function renderApprovals(box, m, pending) {
+    box.hidden = !pending.size;
+    for (const card of [...box.children]) if (!pending.has(card.dataset.approval)) card.remove();
+    const shown = new Map([...box.children].map((card) => [card.dataset.approval, card]));
+    for (const [key, request] of pending) {
+      let card = shown.get(key);
+      if (!card) {
+        card = document.createElement("section");
+        card.className = "approval-card";
+        card.dataset.approval = key;
+        card.setAttribute("aria-label", "Tool approval");
+        card.innerHTML = '<h3>Approve this tool action?</h3><pre></pre><div class="question-options"><button type="button" class="btn" data-choice="once">Approve once</button><button type="button" class="btn" data-choice="deny">Deny</button></div><p class="approval-error" role="status" hidden></p>';
+        const details = [request.command, request.description].filter(Boolean);
+        card.querySelector("pre").textContent = details.join("\n");
+        for (const button of card.querySelectorAll("button")) {
+          button.onclick = () => decideApproval(m, key, button.dataset.choice);
+        }
+        box.appendChild(card);
+      }
+      for (const button of card.querySelectorAll("button")) button.disabled = !!request.sending;
+      const error = card.querySelector(".approval-error");
+      if (error.textContent !== (request.error || "")) error.textContent = request.error || "";
+      error.hidden = !request.error;
+    }
+  }
+
+  async function decideApproval(m, key, choice) {
+    const info = streaming, request = info?.approvals.get(key);
+    if (info?.msgId !== m.id || !request || request.sending) return;
+    request.sending = true;
+    delete request.error;
+    if (activeId === info.convId) updateLive(m);
+    try {
+      const res = await fetch("/api/reply/approval", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Jammy-Reply": m.reply },
+        body: JSON.stringify({ id: request.id, generation: request.generation, choice }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok || res.status === 410) info.approvals.delete(key);
+      else request.error = res.status === 409 ? "This action may already have been answered." : "Couldn’t send your decision. Try again.";
+    } catch {
+      request.error = "Couldn’t reach Jammy. Try again.";
+    } finally {
+      request.sending = false;
+      if (streaming === info && activeId === info.convId) updateLive(m);
+    }
   }
 
   function replyAction(icon, label, click) {
     const button = document.createElement("button"); button.type = "button";
     button.innerHTML = '<svg width="14" height="14" aria-hidden="true"><use href="#' + icon + '"/></svg><span></span>';
     button.lastChild.textContent = label; button.onclick = click;
+    return button;
+  }
+
+  function branchAction(chat, message) {
+    if (!chat || message.reply || message.waiting) return null;
+    const button = replyAction("i-branch", "Branch here", () => branchChat(chat, message));
+    button.className = "branch-action";
+    button.disabled = !!streaming;
     return button;
   }
 
@@ -1589,12 +1668,29 @@ button { cursor: pointer; }
     if (gone && gone.hids) Promise.all(gone.hids.map(dropHermes)).then(() => { if (wantsHermes() && canApi()) loadRemote(); });
   }
   const titleFrom = (s) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > 42 ? t.slice(0, 40).trimEnd() + "…" : t || "New chat"; };
+  function branchChat(source, message) {
+    if (streaming || source !== active()) return;
+    const index = source.messages.indexOf(message);
+    if (index < 0) return;
+    const messages = structuredClone(source.messages.slice(0, index + 1));
+    if (messages.some((entry) => entry.reply || entry.waiting)) return;
+    for (const entry of messages) entry.id = uid();
+    const now = Date.now();
+    const chat = {
+      id: uid(), title: (source.title || "New chat").slice(0, 246) + " (branch)",
+      messages, compaction: { ...compactOptions(source) }, created: now, updated: now,
+    };
+    convs.push(chat);
+    open(chat.id);
+    input.focus();
+  }
   function editFrom(c, idx) { if (streaming || c.readonly) return; if (c.hid) c.fork = true; input.value = c.messages[idx].content; attachments = (c.messages[idx].refs || []).map((r) => ({ ...r, loading: false, failed: "" })); renderRefs(); c.messages = c.messages.slice(0, idx); save(); renderAll(); autosize(); updateSend(); input.focus(); }
 
   // ---------- Sending ----------
   const input = $("input"), sendBtn = $("sendBtn"), composer = $("composer");
   function updateSend() {
     composer.classList.toggle("busy", !!streaming);
+    column.querySelectorAll(".branch-action").forEach((button) => { button.disabled = !!streaming; });
     $("freshSummaryBtn").disabled = !active()?.messages.length || !!streaming;
     const has = !!messageText() && !refsBlocked();
     if (streaming && !(messageText() && canAdd())) { sendBtn.disabled = false; sendBtn.innerHTML = `<svg width="17" height="17"><use href="#i-stop"/></svg>`; sendBtn.setAttribute("aria-label", "Stop"); sendBtn.title = "Stop"; }
@@ -1985,7 +2081,7 @@ button { cursor: pointer; }
       c.messages.push(m); c.updated = Date.now();
     }
     const controller = new AbortController();
-    const info = streaming = { convId: c.id, msgId: m.id, controller, steer: false, userStop: false };
+    const info = streaming = { convId: c.id, msgId: m.id, controller, steer: false, userStop: false, approvals: new Map() };
     save(); renderHistory(); renderChat(); updateSend(); scrollDown(true);
 
     let frame = 0, recover = false;
@@ -2125,6 +2221,11 @@ button { cursor: pointer; }
                     settings._ok = true; sink.kept = event.kept;
                     if (event.rejected) sidOff = true;
                   }
+                } else if (event.type === "approval" || event.type === "approval_resolved") {
+                  const key = approvalKey(event);
+                  if (event.type === "approval") info.approvals.set(key, event);
+                  else info.approvals.delete(key);
+                  if (activeId === info.convId) updateLive(m);
                 } else if (event.type === "data") {
                   sink.now = m.t + event.ms;
                   if (status < 200 || status >= 300) payload = (payload + event.text).slice(0, 400);
@@ -2280,6 +2381,7 @@ button { cursor: pointer; }
   // ---------- Settings ----------
   const drawer = $("drawer"), scrim = $("scrim"), app = $("app");
   function openSettings() {
+    $("toolSafetyStatus").hidden = !toolSafety;
     $("sEndpoint").value = settings.endpoint; $("sKey").value = settings.key; $("sModel").value = settings.model; $("sName").value = settings.name;
     $("sPersona").checked = settings.persona; $("sGreet").checked = settings.aiGreet; $("sFollow").checked = settings.aiFollow; $("sThink").value = settings.thinkView || "auto"; $("sKeep").checked = settings.keepInHermes !== false; $("sShow").checked = settings.showHermes !== false; $("sPrompt").value = settings.prompt; $("sDemo").checked = settings.demo;
     const c = active(), compact = compactOptions(c);
