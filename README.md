@@ -7,11 +7,13 @@ A chat window for a Hermes agent, with a jam-jar personality. One small Rust (Ro
 - **History** lists Jammy's chats together with the sessions in Hermes, including ones from the terminal or messaging apps. Chats Jammy starts are tagged with a Hermes session id (`jammy-…`), so Hermes keeps them and you can tell which began in Jammy. It needs a Hermes with the sessions API; the two switches are under Settings → History.
 - **Live replies** keep running on the Jammy server if the browser disconnects. Jammy automatically catches up when the tab returns or reloads, even with Hermes history turned off.
 - **Continue on another device** creates a link in the chat header. Open it on your other device within 10 minutes to pick up the chat, its attached files, and any live reply. Each link can be claimed by one browser.
+- **Branch here** opens a separate chat with the conversation up to the selected message, including attachments and pinned context.
 - **File attachments** accept UTF-8 text files and PNG, JPEG, WebP, or GIF images. Use the paperclip, paste a screenshot, or drop files on the composer. Image input requires a compatible Hermes setup.
 - **Question cards** appear when Jammy offers distinct choices. Tap an option, including its recommendation when available, or write your own reply. If you already have a draft or attachments, tapping an answer adds the choice to your draft for review.
 - **Chat tools** include saved tasks, a preview of the next message's attachments, and an editable summary for starting a fresh chat. Saved tasks keep a prompt, thinking level, and optional Hermes skill in the browser.
 - **Reply actions** let you download replies as Markdown, save individual code blocks, or quote selected text into the composer.
 - **Auto-compact** keeps recent messages in full and progressively reduces older model context. Set it up with the [Jammy context engine for Hermes](docs/auto-compact.md).
+- **Tool safety** can check proposed actions against a server policy and the user's request, then pause for a decision in Jammy. Set it up with the [Jammy safety plugin for Hermes](docs/tool-safety.md).
 - **@ in the message box** attaches a past chat (Jammy's own or a Hermes session) or an installed skill to the message. A chat goes in front of the message as a transcript (capped at about 12,000 characters); a skill becomes an instruction to load it first, since Hermes's own `@file:` and `/skill` shortcuts are not expanded through the API. The skills list comes from `GET /v1/skills`.
 - `Dockerfile` and the compose files run it. See [docs/docker.md](docs/docker.md).
 

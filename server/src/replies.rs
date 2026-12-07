@@ -1,4 +1,4 @@
-use super::{proxy, valid_token, Config, Fwd};
+use super::{proxy, safety, valid_token, Config, Fwd};
 use futures_util::TryStreamExt;
 use reqwest::Method;
 use rocket::data::{Data, ToByteUnit};
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tokio_util::io::StreamReader;
 
 const MAX_REPLIES: usize = 32;
+const MAX_APPROVALS: usize = 32;
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const RETENTION: Duration = Duration::from_secs(30 * 60);
 
@@ -37,7 +38,11 @@ struct Log {
 struct Reply {
     log: watch::Sender<Log>,
     stop: Notify,
+    control_headers: Option<Fwd>,
+    approvals: Mutex<Option<HashMap<ApprovalKey, safety::Approval>>>,
 }
+
+type ApprovalKey = (String, Option<u64>);
 
 fn frame(value: Value) -> Bytes {
     Bytes::from(format!("data: {value}\n\n"))
@@ -57,6 +62,45 @@ impl Reply {
             Ok(())
         } else {
             Err("This reply exceeded Jammy's 4 MiB replay limit.".into())
+        }
+    }
+
+    fn approval(self: &Arc<Self>, event: Value) -> Result<(), String> {
+        let (approval, frame) = safety::Approval::from_event(&event)
+            .ok_or("Hermes sent an invalid approval request.")?;
+        let key = (approval.id.clone(), approval.generation);
+        {
+            let mut approvals = self.approvals.lock().unwrap();
+            let Some(pending) = approvals.as_mut() else {
+                return Ok(());
+            };
+            if pending.contains_key(&key) {
+                return Ok(());
+            }
+            if pending.len() >= MAX_APPROVALS {
+                return Err("Hermes sent too many pending approvals.".into());
+            }
+            self.append(frame)?;
+            pending.insert(key.clone(), approval.clone());
+        }
+        let reply = Arc::downgrade(self);
+        tokio::spawn(async move {
+            sleep(approval.expires.saturating_duration_since(Instant::now())).await;
+            if let Some(reply) = reply.upgrade() {
+                reply.settle(&key, "expired");
+            }
+        });
+        Ok(())
+    }
+
+    fn settle(&self, key: &ApprovalKey, choice: &str) {
+        let mut approvals = self.approvals.lock().unwrap();
+        if approvals
+            .as_mut()
+            .and_then(|pending| pending.remove(key))
+            .is_some()
+        {
+            let _ = self.append(json!({ "type": "approval_resolved", "id": key.0, "generation": key.1, "choice": choice }));
         }
     }
 }
@@ -108,6 +152,8 @@ pub async fn start(
         let reply = Arc::new(Reply {
             log: watch::Sender::new(Log::default()),
             stop: Notify::new(),
+            control_headers: cfg.tool_safety.then(|| safety::control_headers(&fwd)),
+            approvals: Mutex::new(cfg.tool_safety.then(HashMap::new)),
         });
         entries.insert(id.0.clone(), reply.clone());
         reply
@@ -128,6 +174,7 @@ pub async fn start(
             }
         };
         terminal["ms"] = json!(started.elapsed().as_millis() as u64);
+        reply.approvals.lock().unwrap().take();
         reply.log.send_modify(|log| {
             log.frames.push(frame(terminal));
             log.finished = Some(Instant::now());
@@ -147,18 +194,21 @@ pub async fn start(
 }
 
 async fn record(
-    reply: &Reply,
+    reply: &Arc<Reply>,
     mut fwd: Fwd,
     body: Bytes,
     cfg: Config,
     started: Instant,
 ) -> Result<(), String> {
+    if cfg.tool_safety {
+        safety::check(&fwd, &cfg).await?;
+    }
     let path = "/v1/chat/completions";
     let mut res = proxy(Method::POST, path.into(), &fwd, Some(body.clone()), &cfg)
         .await
         .map_err(|(_, message)| message)?;
     let mut rejected = false;
-    if fwd.session_id.is_some() && matches!(res.status.code, 400 | 409 | 422) {
+    if !cfg.tool_safety && fwd.session_id.is_some() && matches!(res.status.code, 400 | 409 | 422) {
         rejected = res.status != Status::Conflict;
         fwd.session_id = None;
         drop(res);
@@ -177,6 +227,7 @@ async fn record(
     let stream = res.body.bytes_stream().map_err(io::Error::other);
     let mut reader = BufReader::new(StreamReader::new(stream).take(MAX_REPLY_BYTES as u64 + 1));
     let mut line = Vec::new();
+    let mut approval_data = None::<String>;
     while reader
         .read_until(b'\n', &mut line)
         .await
@@ -184,6 +235,30 @@ async fn record(
         != 0
     {
         let text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
+        let row = text.trim_end_matches(['\r', '\n']);
+        if let Some(data) = &mut approval_data {
+            if row.is_empty() {
+                let event = serde_json::from_str(data)
+                    .map_err(|_| "Hermes sent a malformed approval request.")?;
+                reply.approval(event)?;
+                approval_data = None;
+            } else if let Some(part) = row.strip_prefix("data:") {
+                data.push_str(part.strip_prefix(' ').unwrap_or(part));
+                data.push('\n');
+            }
+            line.clear();
+            continue;
+        }
+        if cfg.tool_safety
+            && sse
+            && row
+                .strip_prefix("event:")
+                .is_some_and(|name| name.trim() == "approval.request")
+        {
+            approval_data = Some(String::new());
+            line.clear();
+            continue;
+        }
         reply.append(
             json!({ "type": "data", "text": text, "ms": started.elapsed().as_millis() as u64 }),
         )?;
@@ -197,6 +272,96 @@ async fn record(
         line.clear();
     }
     Ok(())
+}
+
+#[post("/approval", data = "<data>")]
+pub async fn decide(
+    id: ReplyId,
+    data: Data<'_>,
+    cfg: &State<Config>,
+    replies: &State<Replies>,
+) -> Result<Status, Status> {
+    let body = data
+        .open(2.kibibytes())
+        .into_bytes()
+        .await
+        .map_err(|_| Status::BadRequest)?;
+    if !body.is_complete() {
+        return Err(Status::PayloadTooLarge);
+    }
+    let body: Value = serde_json::from_slice(&body).map_err(|_| Status::BadRequest)?;
+    let request = body["id"]
+        .as_str()
+        .filter(|id| super::safe_id(id))
+        .ok_or(Status::BadRequest)?;
+    let generation = match &body["generation"] {
+        Value::Null => None,
+        value => Some(value.as_u64().ok_or(Status::BadRequest)?),
+    };
+    let choice = body["choice"]
+        .as_str()
+        .filter(|choice| matches!(*choice, "once" | "deny"))
+        .ok_or(Status::BadRequest)?;
+    let key = (request.to_owned(), generation);
+    let reply = replies
+        .0
+        .lock()
+        .unwrap()
+        .get(&id.0)
+        .cloned()
+        .ok_or(Status::NotFound)?;
+    let fwd = reply.control_headers.clone().ok_or(Status::NotFound)?;
+    let run = {
+        let mut approvals = reply.approvals.lock().unwrap();
+        let approval = approvals
+            .as_mut()
+            .and_then(|pending| pending.get_mut(&key))
+            .ok_or(Status::Conflict)?;
+        if approval.in_flight || approval.expires <= Instant::now() {
+            return Err(Status::Conflict);
+        }
+        approval.in_flight = true;
+        approval.run.clone()
+    };
+    let choice = choice.to_owned();
+    let mut payload = json!({ "request_id": request, "choice": choice });
+    if let Some(generation) = generation {
+        payload["execution_generation"] = json!(generation);
+    }
+    let cfg = cfg.inner().clone();
+    tokio::spawn(async move {
+        let response = timeout(
+            Duration::from_secs(10),
+            proxy(
+                Method::POST,
+                format!("/v1/runs/{run}/approval"),
+                &fwd,
+                Some(Bytes::from(payload.to_string())),
+                &cfg,
+            ),
+        )
+        .await;
+        match response {
+            Ok(Ok(response)) if response.status.class().is_success() => {
+                reply.settle(&key, &choice);
+                Ok(Status::NoContent)
+            }
+            Ok(Ok(response)) if matches!(response.status, Status::NotFound | Status::Conflict) => {
+                reply.settle(&key, "expired");
+                Err(Status::Gone)
+            }
+            _ => {
+                let mut approvals = reply.approvals.lock().unwrap();
+                if let Some(approval) = approvals.as_mut().and_then(|pending| pending.get_mut(&key))
+                {
+                    approval.in_flight = false;
+                }
+                Err(Status::BadGateway)
+            }
+        }
+    })
+    .await
+    .map_err(|_| Status::BadGateway)?
 }
 
 #[derive(Responder)]
@@ -253,6 +418,7 @@ pub fn stop(id: ReplyId, replies: &State<Replies>) -> Status {
     let Some(reply) = entries.get(&id.0) else {
         return Status::NotFound;
     };
+    reply.approvals.lock().unwrap().take();
     reply.stop.notify_one();
     Status::NoContent
 }
@@ -261,7 +427,172 @@ pub fn stop(id: ReplyId, replies: &State<Replies>) -> Status {
 mod tests {
     use super::*;
     use rocket::local::asynchronous::Client;
-    use rocket::tokio::{io::AsyncWriteExt, net::TcpListener, sync::oneshot};
+    use rocket::tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+        sync::oneshot,
+    };
+
+    async fn request(upstream: &TcpListener) -> (BufReader<TcpStream>, String, Vec<u8>) {
+        let (socket, _) = upstream.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+        let route = line.split_whitespace().nth(1).unwrap().to_owned();
+        let mut length = 0;
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        (socket, route, body)
+    }
+
+    async fn mock_json(socket: &mut BufReader<TcpStream>, body: &str) {
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len(),
+        ).as_bytes()).await.unwrap();
+    }
+
+    async fn guarded_client(upstream: &TcpListener) -> Client {
+        Client::tracked(
+            rocket::build()
+                .manage(Config {
+                    upstream: format!("http://{}", upstream.local_addr().unwrap()),
+                    key: Some("test-key".into()),
+                    model: None,
+                    page: "".into(),
+                    client: reqwest::Client::new(),
+                    tool_safety: true,
+                })
+                .manage(Replies::default())
+                .mount("/api/reply", routes![start, read, stop, decide]),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn protected_reply_holds_when_plugin_is_absent() {
+        timeout(Duration::from_secs(5), async {
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = guarded_client(&upstream).await;
+            let id = || Header::new("X-Jammy-Reply", "00000000000000000000000000000005");
+            let hermes = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut socket, route, _) = request(&upstream).await;
+                    let body = if route == "/v1/capabilities" {
+                        r#"{"features":{"approval_events":true,"run_approval_response":true}}"#
+                    } else {
+                        assert_eq!(route, "/v1/toolsets");
+                        r#"{"data":[]}"#
+                    };
+                    mock_json(&mut socket, body).await;
+                }
+                upstream
+            });
+            assert_eq!(
+                client
+                    .post("/api/reply")
+                    .header(id())
+                    .body("{}")
+                    .dispatch()
+                    .await
+                    .status(),
+                Status::Accepted
+            );
+            let log = client
+                .get("/api/reply?offset=0")
+                .header(id())
+                .dispatch()
+                .await
+                .into_string()
+                .await
+                .unwrap();
+            assert!(log.contains(r#""type":"error""#));
+            assert!(log.contains("request was held"));
+            let upstream = hermes.await.unwrap();
+            assert!(timeout(Duration::from_millis(100), upstream.accept())
+                .await
+                .is_err());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[rocket::async_test]
+    async fn approvals_replay_and_resolve_only_the_exact_pending_request() {
+        timeout(Duration::from_secs(10), async {
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = guarded_client(&upstream).await;
+            let hermes = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut socket, route, _) = request(&upstream).await;
+                    let body = if route == "/v1/capabilities" {
+                        r#"{"features":{"approval_events":true,"run_approval_response":true}}"#
+                    } else {
+                        assert_eq!(route, "/v1/toolsets");
+                        r#"{"data":[{"name":"jammy-safety","tools":["jammy_safety_gate_v1"]}]}"#
+                    };
+                    mock_json(&mut socket, body).await;
+                }
+                let (mut stream, route, _) = request(&upstream).await;
+                assert_eq!(route, "/v1/chat/completions");
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+                for (prompt, generation, choice) in [("prompt-A", 1, "once"), ("prompt-B", 2, "deny")] {
+                    let event = json!({
+                        "event": "approval.request", "run_id": "chatcmpl-test", "request_id": prompt,
+                        "execution_generation": generation, "choices": ["once", "deny"],
+                        "description": "Turn on the desk light", "timeout_s": 20,
+                    });
+                    stream.write_all(format!("event: approval.request\ndata: {event}\n\n").as_bytes()).await.unwrap();
+                    let (mut socket, route, body) = request(&upstream).await;
+                    assert_eq!(route, "/v1/runs/chatcmpl-test/approval");
+                    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({
+                        "request_id": prompt, "execution_generation": generation, "choice": choice,
+                    }));
+                    mock_json(&mut socket, r#"{"resolved":1}"#).await;
+                }
+                stream.write_all(b"data: [DONE]\n\n").await.unwrap();
+            });
+            let id = || Header::new("X-Jammy-Reply", "00000000000000000000000000000006");
+            let decide_for = |prompt: &str, generation, choice: &str| client.post("/api/reply/approval")
+                .header(id()).body(json!({"id":prompt, "generation":generation, "choice":choice}).to_string());
+            assert_eq!(client.post("/api/reply").header(id()).body("{}").dispatch().await.status(), Status::Accepted);
+            for offset in [0, 1] {
+                let live = client.get(format!("/api/reply?offset={offset}")).header(id()).dispatch().await;
+                let mut live = BufReader::new(live);
+                let mut line = String::new();
+                while !line.contains(r#""type":"approval""#) {
+                    assert_ne!(live.read_line(&mut line).await.unwrap(), 0);
+                }
+                assert!(line.contains("prompt-A"));
+            }
+            assert_eq!(decide_for("prompt-A", 2, "once").dispatch().await.status(), Status::Conflict);
+            assert_eq!(decide_for("prompt-A", 1, "always").dispatch().await.status(), Status::BadRequest);
+            assert_eq!(decide_for("prompt-A", 1, "once").dispatch().await.status(), Status::NoContent);
+            assert_eq!(decide_for("prompt-A", 1, "once").dispatch().await.status(), Status::Conflict);
+            let live = client.get("/api/reply?offset=2").header(id()).dispatch().await;
+            let mut live = BufReader::new(live);
+            let mut line = String::new();
+            while !line.contains(r#""type":"approval""#) || !line.contains("prompt-B") {
+                assert_ne!(live.read_line(&mut line).await.unwrap(), 0);
+            }
+            assert_eq!(decide_for("prompt-B", 2, "deny").dispatch().await.status(), Status::NoContent);
+            let log = client.get("/api/reply?offset=0").header(id()).dispatch().await.into_string().await.unwrap();
+            assert!(log.contains(r#""choice":"once""#));
+            assert!(log.contains(r#""type":"done""#));
+            hermes.await.unwrap();
+        }).await.unwrap();
+    }
 
     #[rocket::async_test]
     async fn disconnected_reader_catches_up_without_restarting_hermes() {
@@ -295,6 +626,7 @@ mod tests {
                     model: None,
                     page: "".into(),
                     client: reqwest::Client::new(),
+                    tool_safety: false,
                 })
                 .manage(Replies::default())
                 .mount("/api/reply", routes![start, read, stop]);
