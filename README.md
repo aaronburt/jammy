@@ -11,6 +11,7 @@ A chat window for a Hermes agent, with a jam-jar personality. One small Rust (Ro
 - **Question cards** let you tap an answer or write your own when Jammy asks for input. If you already have a draft or attachments, tapping an answer adds the choice to your draft for review.
 - **Chat tools** include saved tasks, a preview of the next message's attachments, and an editable summary for starting a fresh chat. Saved tasks keep a prompt, thinking level, and optional Hermes skill in the browser.
 - **Reply actions** let you download replies as Markdown, save individual code blocks, or quote selected text into the composer.
+- **Auto-compact** keeps recent messages in full and progressively reduces older model context. Set it up with the [Jammy context engine for Hermes](docs/auto-compact.md).
 - **@ in the message box** attaches a past chat (Jammy's own or a Hermes session) or an installed skill to the message. A chat goes in front of the message as a transcript (capped at about 12,000 characters); a skill becomes an instruction to load it first, since Hermes's own `@file:` and `/skill` shortcuts are not expanded through the API. The skills list comes from `GET /v1/skills`.
 - `Dockerfile` and the compose files run it. See [docs/docker.md](docs/docker.md).
 

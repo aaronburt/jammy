@@ -215,6 +215,10 @@ button { cursor: pointer; }
 .msg.user .bubble { background: linear-gradient(120deg, var(--accent), var(--accent-2)); color: var(--on-accent); border-radius: 22px 22px 6px 22px; padding: 10px 17px; max-width: min(85%, 600px); white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 6px 18px oklch(0.55 0.2 var(--h) / .2); }
 .msg.user .edit { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 2px 6px; border-radius: 6px; opacity: 0; }
 .msg.user:hover .edit, .msg.user .edit:focus-visible { opacity: 1; }
+.user-actions { display: flex; align-items: center; gap: 4px; }
+.msg.user .pin-context { border: 0; background: none; color: var(--muted); font-size: 12px; min-height: 32px; padding: 2px 6px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; }
+.msg .pin-context[aria-pressed="true"] { color: var(--accent); }
+.msg .pin-context:disabled { opacity: .45; cursor: default; }
 .msg.bot > .jam { width: 34px; height: 34px; flex: none; }
 .msg.bot .mbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding-top: 5px; }
 .parts { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -222,6 +226,8 @@ button { cursor: pointer; }
 .foot .stats { font: 400 11.5px var(--f-mono); color: var(--muted); margin-right: 6px; }
 .foot button { border: 0; background: none; color: var(--muted); padding: 5px 8px; border-radius: 8px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px; opacity: 0; transition: opacity .15s; }
 .msg.bot:hover .foot button, .msg.bot.last .foot button, .foot button:focus-visible { opacity: 1; }
+.foot .pin-context[aria-pressed="true"] { opacity: 1; }
+@media (hover: none) { .foot .pin-context:not(:disabled) { opacity: 1; } }
 .foot button:hover { color: var(--fg); background: var(--accent-soft); }
 
 .md { overflow-wrap: anywhere; min-width: 0; font-size: 15.5px; }
@@ -307,7 +313,7 @@ button { cursor: pointer; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-weight: 600; font-size: 13.5px; }
 .field .help { font-size: 12.5px; color: var(--muted); } .field .help code { font: 12px var(--f-mono); }
-.field select, .field input[type=text], .field input[type=password], .field input[type=url], .field textarea { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px 13px; width: 100%; outline: 0; }
+.field select, .field input[type=text], .field input[type=password], .field input[type=url], .field input[type=number], .field textarea { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 10px 13px; width: 100%; outline: 0; }
 .field input:focus, .field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .field textarea { resize: vertical; min-height: 130px; font-size: 13.5px; line-height: 1.5; }
 .mono { font-family: var(--f-mono) !important; font-size: 13px !important; }
@@ -491,6 +497,7 @@ button { cursor: pointer; }
     <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 16v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 7H5v6h5v-6Zm0 6c0 2.5-1.5 4-4 4m13-10h-5v6h5v-6Zm0 6c0 2.5-1.5 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m15 4 5 5-3 1-2 4v3l-3 1-6-6 1-3h3l4-2 1-3ZM5 19l4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></g></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></g></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -614,6 +621,13 @@ button { cursor: pointer; }
     <div class="group">History</div>
     <label class="switch"><input type="checkbox" id="sKeep"><div><b>Keep Jammy chats in Hermes</b><span>Tags every chat Jammy starts with its own Hermes session (named <code>jammy-…</code>). Hermes keeps it, and History can tell which chats began here. Needs a Hermes with the sessions API.</span></div></label>
     <label class="switch"><input type="checkbox" id="sShow"><div><b>Show Hermes sessions in History</b><span>Lists Hermes's own sessions next to Jammy's chats, including ones from the terminal or messaging apps. Those open read-only; reply to carry on as a new Jammy chat.</span></div></label>
+    <div class="group">Model context</div>
+    <label class="switch"><input type="checkbox" id="sCompact"><div><b>Auto-compact</b><span>Gradually shorten older context as the model's context fills up. Requires the Jammy context engine on your Hermes server.</span></div></label>
+    <div class="field" id="compactTailField" hidden>
+      <label for="sCompactKeep">Keep recent messages in full</label>
+      <input type="number" id="sCompactKeep" min="4" max="60" step="1" value="20" aria-describedby="compactScope">
+      <span class="help" id="compactScope"></span>
+    </div>
     <div class="group">Personality</div>
     <div class="field">
       <label for="sName">What should Jammy call you?</label>
@@ -696,7 +710,7 @@ button { cursor: pointer; }
   const servedByJammy = false;
   let settings = Object.assign({
     endpoint: "http://127.0.0.1:8642/v1/chat/completions", key: "", model: "hermes-agent",
-    persona: true, prompt: DEFAULT_PERSONA, name: "", aiGreet: true, aiFollow: true, thinkView: "auto", keepInHermes: true, showHermes: true, mood: "quick", flavour: "raspberry", demo: onClaudeHost,
+    persona: true, prompt: DEFAULT_PERSONA, name: "", aiGreet: true, aiFollow: true, thinkView: "auto", keepInHermes: true, showHermes: true, autoCompact: false, compactKeep: 20, mood: "quick", flavour: "raspberry", demo: onClaudeHost,
   }, store.get("settings", {}));
   const persist = () => { const { _ok, ...p } = settings; store.set("settings", p); };
   let theme = store.get("theme", "system");
@@ -713,6 +727,8 @@ button { cursor: pointer; }
   const isPrivateKey = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
   const save = () => { store.set("convs", convs); store.set("active", activeId && String(activeId).startsWith("r:") ? null : activeId); };
   const active = () => convs.find((c) => c.id === activeId) || (view && view.id === activeId ? view : null);
+  const contextKeep = (value) => Number.isFinite(value) ? Math.max(4, Math.min(60, Math.round(value))) : 20;
+  const compactOptions = (c) => c?.compaction || { enabled: settings.autoCompact === true, keep: contextKeep(settings.compactKeep) };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const secs = (ms) => (ms < 950 ? "<1s" : ms < 59500 ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s" : Math.floor(ms / 60000) + "m " + Math.round((ms % 60000) / 1000) + "s");
   const host = (u) => { try { return new URL(u).host; } catch { return u; } };
@@ -1030,7 +1046,7 @@ button { cursor: pointer; }
     const id = "r:" + s.id;
     const v = view = { id, remote: true, readonly: true, sid: s.id, own: isJammySid(s.id), label: labelOf(s), title: sTitle(s), messages: [], loading: true, failed: "", created: s.at, updated: s.at, demo: !!s.demo };
     activeId = id; save(); renderAll(); if (isPhone()) closeNav();
-    try { v.messages = normMessages(settings.demo ? demoMessages(s) : await hermesApi("GET", `/sessions/${encodeURIComponent(s.id)}/messages?inline_images=false`)); }
+    try { v.messages = normMessages(settings.demo ? demoMessages(s) : await hermesApi("GET", `/sessions/${encodeURIComponent(s.id)}/messages?inline_images=false&include_compacted=true`)); }
     catch (e) { v.failed = remoteError(e); }
     v.loading = false;
     if (view === v && activeId === id) { renderChat(); updateSend(); }
@@ -1333,7 +1349,11 @@ button { cursor: pointer; }
       d.className = "msg user"; d.innerHTML = `<div class="bubble"></div>`; d.firstChild.textContent = m.content;
       if (m.refs && m.refs.length) { const rs = document.createElement("div"); rs.className = "refs"; m.refs.forEach((r) => rs.appendChild(refChip(r))); d.insertBefore(rs, d.firstChild); }
       const lastUser = !conv.messages.slice(idx + 1).some((x) => x.role === "user");
-      if (lastUser && !streaming && !conv.readonly) { const e = document.createElement("button"); e.type = "button"; e.className = "edit"; e.textContent = "Edit"; e.onclick = () => editFrom(conv, idx); d.appendChild(e); }
+      const actions = document.createElement("div"); actions.className = "user-actions";
+      if (lastUser && !streaming && !conv.readonly) { const e = document.createElement("button"); e.type = "button"; e.className = "edit"; e.textContent = "Edit"; e.onclick = () => editFrom(conv, idx); actions.appendChild(e); }
+      const pin = pinAction(conv, m);
+      if (pin) actions.appendChild(pin);
+      if (actions.childElementCount) d.appendChild(actions);
       return d;
     }
     d.className = "msg bot" + (isLast ? " last" : "");
@@ -1424,6 +1444,8 @@ button { cursor: pointer; }
       quote.title = "Quote selected text or the full reply";
       quote.addEventListener("pointerdown", () => { selected = selectedReplyText(d); });
       foot.append(download, quote);
+      const pin = pinAction(active(), m);
+      if (pin) foot.appendChild(pin);
     }
     if (isLast) { const re = document.createElement("button"); re.type = "button"; re.innerHTML = `<svg width="14" height="14"><use href="#i-redo"/></svg>Regenerate`; re.onclick = regenerate; foot.appendChild(re); }
   }
@@ -1433,6 +1455,35 @@ button { cursor: pointer; }
     button.innerHTML = '<svg width="14" height="14" aria-hidden="true"><use href="#' + icon + '"/></svg><span></span>';
     button.lastChild.textContent = label; button.onclick = click;
     return button;
+  }
+
+  const pinText = (m) => m.role === "user" ? m.content : stripTools(m.content || "");
+  const pinLimit = 5, pinMaxChars = 4000;
+
+  function pinAction(c, m) {
+    if (!c || c.readonly || settings.demo || !compactOptions(c).enabled || m.reply || m.error || m.waiting) return null;
+    const body = pinText(m);
+    if (!body || body.length > pinMaxChars) return null;
+    const button = replyAction("i-pin", "Pin to context", () => {
+      if (!m.pinned && c.messages.filter((entry) => entry.pinned).length >= pinLimit) return;
+      m.pinned = !m.pinned; c.updated = Date.now(); save();
+      column.querySelectorAll(".pin-context").forEach(updatePin);
+    });
+    button.classList.add("pin-context");
+    button.dataset.message = m.id;
+    updatePin(button);
+    return button;
+  }
+
+  function updatePin(button) {
+    const c = active();
+    const pinned = c.messages.find((m) => m.id === button.dataset.message)?.pinned === true;
+    button.disabled = !pinned && c.messages.filter((m) => m.pinned).length >= pinLimit;
+    button.setAttribute("aria-pressed", String(pinned));
+    button.lastChild.textContent = pinned ? "Pinned" : "Pin";
+    const label = pinned ? "Unpin from context" : button.disabled ? "You can pin up to five messages." : "Pin to context";
+    button.setAttribute("aria-label", label);
+    button.title = label;
   }
 
   function selectedReplyText(message) {
@@ -1855,6 +1906,12 @@ button { cursor: pointer; }
     if (sys && settings.name) sys += `\nThe person you're talking to is called ${settings.name}.`;
     if (PROFILES[settings.mood]) sys = (sys ? sys + "\n" : "") + PROFILES[settings.mood];
     sys = (sys ? sys + "\n\n" : "") + QUESTION_PROMPT;
+    const compact = compactOptions(c);
+    if (compact.enabled) {
+      const pins = c.messages.filter((m) => m.pinned).map((m) => ({ role: m.role, text: pinText(m) }))
+        .filter((m) => m.text.length && m.text.length <= pinMaxChars).slice(0, pinLimit);
+      sys += "\n\n[jammy-progressive-context-v1] " + JSON.stringify({ keep: compact.keep, pins });
+    }
     if (sys) msgs.push({ role: "system", content: sys });
     // Messages sent in a row (queued or steered) go to Hermes as one user turn
     let inUser = false, noted = false;
@@ -2185,13 +2242,27 @@ button { cursor: pointer; }
   function openSettings() {
     $("sEndpoint").value = settings.endpoint; $("sKey").value = settings.key; $("sModel").value = settings.model; $("sName").value = settings.name;
     $("sPersona").checked = settings.persona; $("sGreet").checked = settings.aiGreet; $("sFollow").checked = settings.aiFollow; $("sThink").value = settings.thinkView || "auto"; $("sKeep").checked = settings.keepInHermes !== false; $("sShow").checked = settings.showHermes !== false; $("sPrompt").value = settings.prompt; $("sDemo").checked = settings.demo;
+    const c = active(), compact = compactOptions(c);
+    $("sCompact").checked = compact.enabled; $("sCompactKeep").value = compact.keep;
+    $("compactScope").textContent = c && !c.readonly ? "Applies to this chat." : "Default for Jammy chats without their own setting.";
+    $("compactTailField").hidden = !compact.enabled;
     $("testOut").hidden = true; drawer.hidden = false; scrim.hidden = false; closeNav(true);
   }
   function closeSettings() { drawer.hidden = true; syncScrim(); }
   const readForm = () => ({ endpoint: $("sEndpoint").value.trim() || "http://127.0.0.1:8642/v1/chat/completions", key: $("sKey").value.trim(), model: $("sModel").value.trim() || "hermes-agent", name: $("sName").value.trim(), persona: $("sPersona").checked, aiGreet: $("sGreet").checked, aiFollow: $("sFollow").checked, thinkView: $("sThink").value, keepInHermes: $("sKeep").checked, showHermes: $("sShow").checked, prompt: $("sPrompt").value || DEFAULT_PERSONA, demo: $("sDemo").checked });
   $("openSettings").onclick = openSettings;
   $("closeSettings").onclick = closeSettings; $("cancelSettings").onclick = closeSettings;
-  $("saveSettings").onclick = () => { const f = readForm(); if (f.endpoint !== settings.endpoint || f.key !== settings.key) delete settings._ok; Object.assign(settings, f); persist(); closeSettings(); sidOff = false; resetRemote(); renderAll(); loadRemote(); };
+  $("sCompact").onchange = () => { $("compactTailField").hidden = !$("sCompact").checked; };
+  $("saveSettings").onclick = () => {
+    const f = readForm(), c = active(), before = compactOptions(c);
+    const compact = { enabled: $("sCompact").checked, keep: contextKeep($("sCompactKeep").valueAsNumber) };
+    if (compact.enabled !== before.enabled || compact.keep !== before.keep) {
+      if (c && !c.readonly) { c.compaction = compact; c.updated = Date.now(); save(); }
+      else { settings.autoCompact = compact.enabled; settings.compactKeep = compact.keep; }
+    }
+    if (f.endpoint !== settings.endpoint || f.key !== settings.key) delete settings._ok;
+    Object.assign(settings, f); persist(); closeSettings(); sidOff = false; resetRemote(); renderAll(); loadRemote();
+  };
   $("toggleKey").onclick = () => { const k = $("sKey"); const show = k.type === "password"; k.type = show ? "text" : "password"; $("toggleKey").textContent = show ? "Hide" : "Show"; };
   $("testBtn").onclick = async () => {
     const f = readForm(); const out = $("testOut"); out.hidden = false; out.className = "test-out"; out.textContent = "Checking…";
@@ -2289,6 +2360,7 @@ button { cursor: pointer; }
     const attempt = beginHandoff("Preparing your handoff link…");
     try {
       const chat = structuredClone(c);
+      chat.compaction = compactOptions(c);
       const refs = chatFiles(chat.messages);
       const files = await loadUploads(refs);
       if (refs.some((r) => typeof files.get(r.key) !== "string")) throw new Error("A file in this chat is missing from this browser.");
@@ -2330,6 +2402,7 @@ button { cursor: pointer; }
     const messages = raw.messages.map((m, index) => {
       if (!validId(m?.id) || !["user", "assistant"].includes(m.role) || typeof m.content !== "string") throw invalid();
       const out = { id: m.id, role: m.role, content: m.content, t: number(m.t) || Date.now() };
+      if (m.pinned === true) out.pinned = true;
       if (m.role === "user") {
         if (m.steer === true) out.steer = true;
         if (Array.isArray(m.refs)) out.refs = m.refs.map((r) => {
@@ -2349,8 +2422,10 @@ button { cursor: pointer; }
     });
     const hid = validSid(raw.hid) ? raw.hid : undefined;
     const hids = Array.isArray(raw.hids) ? raw.hids.filter(validSid) : [];
+    const compaction = raw.compaction && typeof raw.compaction.enabled === "boolean"
+      ? { enabled: raw.compaction.enabled, keep: contextKeep(raw.compaction.keep) } : undefined;
     return { id: raw.id, title: text(raw.title).slice(0, 255) || "New chat", messages, hid, hids, hsync: raw.hsync === hid ? hid : "",
-      kept: !!hid && raw.kept === true, fork: raw.fork === true, created: number(raw.created), updated: number(raw.updated) };
+      kept: !!hid && raw.kept === true, fork: raw.fork === true, created: number(raw.created), updated: number(raw.updated), compaction };
   }
 
   async function restoreChat(snapshot, attempt) {
@@ -2516,6 +2591,12 @@ button { cursor: pointer; }
   function previewContext() {
     openWork("Preview context");
     workContent.appendChild(textElement("p", "Thinking level · " + LEVEL_LABELS[settings.mood]));
+    const c = active(), compact = compactOptions(c);
+    if (compact.enabled) {
+      workContent.appendChild(textElement("p", "Auto-compact · " + compact.keep + " recent messages in full"));
+      const pins = c?.messages.filter((m) => m.pinned).length || 0;
+      if (pins) workContent.appendChild(textElement("p", pins + (pins === 1 ? " pinned message" : " pinned messages")));
+    }
     if (!attachments.length) {
       workContent.appendChild(textElement("p", "There are no attachments on your next message."));
       return;
