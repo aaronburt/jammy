@@ -1,5 +1,5 @@
 //! Jammy server: serves the Jammy page and reverse-proxies /v1/* (chat) and the
-//! /api/sessions routes (History) to Hermes, streaming responses through without buffering.
+//! /api/sessions routes (History) to Hermes.
 //!
 //! Config comes from the environment (.env via docker compose), never the page:
 //!      HERMES_URL (default http://host.docker.internal:8642),
@@ -10,20 +10,25 @@
 #[macro_use]
 extern crate rocket;
 
+mod replies;
+
 use futures_util::TryStreamExt;
 use rocket::data::{Data, ToByteUnit};
+use rocket::http::hyper::body::Bytes;
 use rocket::http::{ContentType, Header, Status};
 use rocket::request::{FromRequest, Outcome, Request};
 use rocket::response::content::RawHtml;
 use rocket::State;
 use std::io;
+use std::sync::Arc;
 use tokio_util::io::StreamReader;
 
+#[derive(Clone)]
 struct Config {
     upstream: String,
     key: Option<String>,
     model: Option<String>,
-    page: String,
+    page: Arc<str>,
     client: reqwest::Client,
 }
 
@@ -68,8 +73,8 @@ impl<'r> FromRequest<'r> for Fwd {
 /// Patch the page: default endpoint -> same origin, and tell it whether the
 /// server holds the key. Fails at startup if the page changed shape.
 fn patch_page(html: &str) -> Result<String, String> {
-    let mut s = html.to_owned();
-    let swaps: [(&str, &str); 6] = [
+    let mut s = html.replace("\r\n", "\n");
+    let swaps: [(&str, &str); 7] = [
         // Endpoint and key come from .env on the server, so the page never
         // holds them: hide those two Settings fields.
         (
@@ -94,6 +99,10 @@ fn patch_page(html: &str) -> Result<String, String> {
             "if (false) throw",
         ),
         (
+            "const servedByJammy = false;",
+            "const servedByJammy = true;",
+        ),
+        (
             "</head>",
             "<style>[hidden]{display:none!important}</style>\n</head>",
         ),
@@ -109,7 +118,7 @@ fn patch_page(html: &str) -> Result<String, String> {
 
 #[get("/")]
 fn index(cfg: &State<Config>) -> RawHtml<String> {
-    RawHtml(cfg.page.clone())
+    RawHtml(cfg.page.to_string())
 }
 
 #[get("/healthz")]
@@ -143,8 +152,8 @@ impl<'r> rocket::response::Responder<'r, 'static> for Proxied {
 async fn proxy(
     method: reqwest::Method,
     upstream_path: String,
-    fwd: Fwd,
-    body: Option<Vec<u8>>,
+    fwd: &Fwd,
+    body: Option<Bytes>,
     cfg: &Config,
 ) -> Result<Proxied, (Status, String)> {
     let mut url = format!("{}{}", cfg.upstream, upstream_path);
@@ -158,21 +167,21 @@ async fn proxy(
         (None, Some(a)) if a.trim() != "Bearer" => req = req.header("Authorization", a),
         _ => {}
     }
-    if let Some(ct) = fwd.content_type {
-        req = req.header("Content-Type", ct);
+    if let Some(ct) = &fwd.content_type {
+        req = req.header("Content-Type", ct.as_str());
     }
-    if let Some(a) = fwd.accept {
-        req = req.header("Accept", a);
+    if let Some(a) = &fwd.accept {
+        req = req.header("Accept", a.as_str());
     }
-    if let Some(id) = fwd.session_id {
-        req = req.header("X-Hermes-Session-Id", id);
+    if let Some(id) = &fwd.session_id {
+        req = req.header("X-Hermes-Session-Id", id.as_str());
     }
     if let Some(mut b) = body {
         if let Some(m) = &cfg.model {
             if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&b) {
                 if v.get("model").is_some() {
                     v["model"] = serde_json::Value::String(m.clone());
-                    b = serde_json::to_vec(&v).unwrap_or(b);
+                    b = serde_json::to_vec(&v).map(Bytes::from).unwrap_or(b);
                 }
             }
         }
@@ -199,7 +208,7 @@ async fn v1_get(
     fwd: Fwd,
     cfg: &State<Config>,
 ) -> Result<Proxied, (Status, String)> {
-    proxy(reqwest::Method::GET, format!("/v1/{}", path.display()), fwd, None, cfg).await
+    proxy(reqwest::Method::GET, format!("/v1/{}", path.display()), &fwd, None, cfg).await
 }
 
 #[post("/v1/<path..>", data = "<data>")]
@@ -215,14 +224,14 @@ async fn v1_post(
         .await
         .map_err(|e| (Status::BadRequest, e.to_string()))?
         .into_inner();
-    proxy(reqwest::Method::POST, format!("/v1/{}", path.display()), fwd, Some(body), cfg).await
+    proxy(reqwest::Method::POST, format!("/v1/{}", path.display()), &fwd, Some(body.into()), cfg).await
 }
 
 // ---- History: Hermes's session routes. Only what Jammy uses is exposed, nothing else under /api. ----
 
 #[get("/api/sessions")]
 async fn sessions_list(fwd: Fwd, cfg: &State<Config>) -> Result<Proxied, (Status, String)> {
-    proxy(reqwest::Method::GET, "/api/sessions".into(), fwd, None, cfg).await
+    proxy(reqwest::Method::GET, "/api/sessions".into(), &fwd, None, cfg).await
 }
 
 #[get("/api/sessions/<id>/messages")]
@@ -230,7 +239,7 @@ async fn session_messages(id: &str, fwd: Fwd, cfg: &State<Config>) -> Result<Pro
     if !safe_id(id) {
         return Err((Status::BadRequest, "jammy: bad session id\n".into()));
     }
-    proxy(reqwest::Method::GET, format!("/api/sessions/{id}/messages"), fwd, None, cfg).await
+    proxy(reqwest::Method::GET, format!("/api/sessions/{id}/messages"), &fwd, None, cfg).await
 }
 
 #[patch("/api/sessions/<id>", data = "<data>")]
@@ -244,7 +253,7 @@ async fn session_rename(id: &str, fwd: Fwd, data: Data<'_>, cfg: &State<Config>)
         .await
         .map_err(|e| (Status::BadRequest, e.to_string()))?
         .into_inner();
-    proxy(reqwest::Method::PATCH, format!("/api/sessions/{id}"), fwd, Some(body), cfg).await
+    proxy(reqwest::Method::PATCH, format!("/api/sessions/{id}"), &fwd, Some(body.into()), cfg).await
 }
 
 #[delete("/api/sessions/<id>")]
@@ -252,7 +261,7 @@ async fn session_delete(id: &str, fwd: Fwd, cfg: &State<Config>) -> Result<Proxi
     if !is_jammy_id(id) {
         return Err((Status::Forbidden, "jammy: only sessions Jammy started (jammy-...) can be deleted here\n".into()));
     }
-    proxy(reqwest::Method::DELETE, format!("/api/sessions/{id}"), fwd, None, cfg).await
+    proxy(reqwest::Method::DELETE, format!("/api/sessions/{id}"), &fwd, None, cfg).await
 }
 
 #[launch]
@@ -292,6 +301,8 @@ fn rocket() -> _ {
         .merge(("port", std::env::var("ROCKET_PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8080)))
         .merge(("log_level", "normal"));
     rocket::custom(figment)
-        .manage(Config { upstream, key, model, page, client })
+        .manage(Config { upstream, key, model, page: page.into(), client })
         .mount("/", routes![index, healthz, v1_get, v1_post, sessions_list, session_messages, session_rename, session_delete])
+        .manage(replies::Replies::default())
+        .mount("/api/reply", routes![replies::start, replies::read, replies::stop])
 }
