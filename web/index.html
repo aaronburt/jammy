@@ -290,7 +290,7 @@ button { cursor: pointer; }
 .composer .inner { background: var(--surface); border-radius: 24.5px; padding: 10px 10px 8px 18px; display: flex; flex-direction: column; gap: 6px; }
 .composer textarea { width: 100%; border: 0; outline: 0; background: none; resize: none; max-height: 220px; padding: 6px 0 2px; line-height: 1.5; font-size: 15.5px; }
 .composer textarea::placeholder { color: var(--muted); }
-.composer .bar { display: flex; align-items: center; gap: 6px; margin-left: -8px; }
+.composer .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: -8px; }
 .composer .attach-file { width: 44px; height: 44px; flex: none; }
 .composer.file-drop .inner { outline: 2px dashed var(--accent); outline-offset: -3px; }
 .file-status { color: var(--err); font-size: 13px; overflow-wrap: anywhere; }
@@ -298,6 +298,12 @@ button { cursor: pointer; }
 .moods { display: flex; gap: 2px; background: var(--accent-soft); border-radius: 999px; padding: 3px; }
 .mood { border: 0; background: none; border-radius: 999px; padding: 4px 11px; font-size: 12.5px; font-weight: 500; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
 .mood[aria-pressed="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 3px oklch(0.2 0.05 var(--h) / .15); }
+.permissions { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: auto; }
+.permissions select { min-height: 36px; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; background: var(--surface); color: var(--fg); font: inherit; font-size: 12.5px; }
+.permissions select[data-mode="turbo"] { border-color: var(--err); color: var(--err); }
+.permissions select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.permissions:not([hidden]) + .send { margin-inline-start: 0; }
+.permissions-note { margin: 0 0 4px; color: var(--err); font-size: 12px; }
 .composer .hint { margin-left: auto; font: 400 11px var(--f-mono); color: var(--muted); white-space: nowrap; }
 .send { width: 40px; height: 40px; border-radius: 50%; border: 0; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; flex: none; transition: opacity .15s, transform .12s; box-shadow: 0 4px 12px oklch(0.55 0.2 var(--h) / .35); }
 .composer .send { margin-inline-start: auto; }
@@ -556,8 +562,15 @@ button { cursor: pointer; }
               <button class="mood" type="button" data-m="deep"><span class="mood-icon" aria-hidden="true">🧠</span>Balanced</button>
               <button class="mood" type="button" data-m="critical"><span class="mood-icon" aria-hidden="true">⚖️</span>Smart</button>
             </div>
+            <label class="permissions" id="permissionsField" hidden>
+              <select id="permissionsMode" aria-label="Tool permissions" title="Tool permissions" aria-describedby="permissionsNote">
+                <option value="auto">Auto</option>
+                <option value="turbo">Turbo</option>
+              </select>
+            </label>
             <button class="send" id="sendBtn" type="submit" aria-label="Send" disabled><svg width="19" height="19"><use href="#i-up"/></svg></button>
           </div>
+          <p class="permissions-note" id="permissionsNote" role="status" hidden>Turbo skips Jammy’s tool checks.</p>
         </div>
       </form>
     </div>
@@ -628,8 +641,8 @@ button { cursor: pointer; }
     <div class="row"><button class="btn" type="button" id="testBtn">Test connection</button></div>
     <div class="test-out" id="testOut" hidden></div>
     <div class="field" id="toolSafetyStatus" hidden>
-      <b>Tool safety is on</b>
-      <span class="help">Hermes checks proposed actions against the server policy. When an action needs your approval, a card appears in the live reply.</span>
+      <b>Tool permissions</b>
+      <span class="help">Choose Auto or Turbo in the composer. Auto checks actions against the server policy and shows approval cards in the live reply.</span>
     </div>
     <label class="switch"><input type="checkbox" id="sDemo"><div><b>Demo mode</b><span>Canned replies with sample tool activity. No server needed.</span></div></label>
     <div class="group">History</div>
@@ -734,6 +747,7 @@ button { cursor: pointer; }
   let activeId = store.get("active", null);
   let bannerDismissed = store.get("bannerDismissed", false);
   let streaming = null; // { convId, msgId, controller, t0 }
+  let permissionsMode = "auto";
   let query = "";
   let view = null; // a Hermes session open for reading: a chat-shaped object with readonly: true, never saved
 
@@ -1690,6 +1704,14 @@ button { cursor: pointer; }
   const input = $("input"), sendBtn = $("sendBtn"), composer = $("composer");
   function updateSend() {
     composer.classList.toggle("busy", !!streaming);
+    const mode = streaming ? streaming.permissionsMode : permissionsMode;
+    const permissions = $("permissionsMode");
+    const showPermissions = toolSafety && !settings.demo;
+    $("permissionsField").hidden = !showPermissions;
+    permissions.value = mode;
+    permissions.dataset.mode = mode;
+    permissions.disabled = !!streaming;
+    $("permissionsNote").hidden = !showPermissions || mode !== "turbo";
     column.querySelectorAll(".branch-action").forEach((button) => { button.disabled = !!streaming; });
     $("freshSummaryBtn").disabled = !active()?.messages.length || !!streaming;
     const has = !!messageText() && !refsBlocked();
@@ -1701,6 +1723,10 @@ button { cursor: pointer; }
   }
   const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
   input.addEventListener("input", () => { autosize(); updateSend(); store.set("draft", input.value); });
+  $("permissionsMode").onchange = (event) => {
+    permissionsMode = event.target.value === "turbo" ? "turbo" : "auto";
+    updateSend();
+  };
   input.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing || (mention && mention.items.length)) return;
     e.preventDefault();
@@ -2077,11 +2103,12 @@ button { cursor: pointer; }
       question = turnText(c);
       if (servedByJammy && !settings.demo) {
         m.reply = privateKey();
+        if (toolSafety && permissionsMode === "turbo") m.turbo = true;
       }
       c.messages.push(m); c.updated = Date.now();
     }
     const controller = new AbortController();
-    const info = streaming = { convId: c.id, msgId: m.id, controller, steer: false, userStop: false, approvals: new Map() };
+    const info = streaming = { convId: c.id, msgId: m.id, controller, steer: false, userStop: false, approvals: new Map(), permissionsMode: m.turbo ? "turbo" : "auto" };
     save(); renderHistory(); renderChat(); updateSend(); scrollDown(true);
 
     let frame = 0, recover = false;
@@ -2118,6 +2145,7 @@ button { cursor: pointer; }
       m.tt.forEach((t) => { if (!t.e) t.e = now; });
       if (!recover) m.ms = now - m.t;
       delete m.reply;
+      delete m.turbo;
       streaming = null; c.updated = Date.now();
       if (sink.kept) { c.kept = true; c.hsync = c.hid; afterKept(c); }
       const next = takeQueue(c, m, recover ? { userStop: true } : info);
@@ -2165,6 +2193,7 @@ button { cursor: pointer; }
         const timer = setTimeout(() => start.abort(), 30000);
         const init = chatRequest(messages, start.signal);
         Object.assign(init.headers, headers);
+        if (info.permissionsMode === "turbo") init.headers["X-Jammy-Permissions"] = "turbo";
         if (sink.sid && !sidOff) init.headers["X-Hermes-Session-Id"] = sink.sid;
         let response;
         try { response = await fetch(path, init).catch(() => null); }
@@ -2554,7 +2583,10 @@ button { cursor: pointer; }
         });
         return out;
       }
-      if (index === raw.messages.length - 1 && isPrivateKey(m.reply)) out.reply = m.reply;
+      if (index === raw.messages.length - 1 && isPrivateKey(m.reply)) {
+        out.reply = m.reply;
+        if (m.turbo === true) out.turbo = true;
+      }
       if (m.error) out.error = "An error occurred on the other device.";
       if (m.tk) out.tk = timing(m.tk);
       if (m.full && typeof m.full === "object") out.full = Object.fromEntries(Object.entries(m.full).filter(([key, value]) => /^\d+$/.test(key) && typeof value === "string"));

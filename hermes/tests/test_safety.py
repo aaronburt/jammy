@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import unittest
+from contextvars import ContextVar
 
 path = pathlib.Path(__file__).resolve().parents[1] / "jammy-safety" / "__init__.py"
 spec = importlib.util.spec_from_file_location("jammy_safety", path)
@@ -13,7 +14,7 @@ class ToolSafetyTests(unittest.TestCase):
     write = "mcp_home_ha_call_service"
     args = {"domain": "light", "service": "turn_on", "target": {"entity_id": "light.desk"}}
 
-    def make_gate(self, answer="ALLOW", *, allow_approval=True, read_only=False):
+    def make_gate(self, answer="ALLOW", *, allow_approval=True, read_only=False, turbo_active=lambda: False):
         calls = []
 
         def review(payload):
@@ -26,7 +27,7 @@ class ToolSafetyTests(unittest.TestCase):
             "read_tools": [self.read],
             "review_actions": {} if read_only else {self.write: [self.args]},
         })
-        gate = safety.Gate(policy, review, lambda s: s.replace("secret-token", "[redacted]"), lambda: allow_approval)
+        gate = safety.Gate(policy, review, lambda s: s.replace("secret-token", "[redacted]"), lambda: allow_approval, turbo_active)
         gate.capture(task_id="task", turn_id="turn", user_message="Inspect my desk light. secret-token")
         return gate, calls
 
@@ -46,6 +47,20 @@ class ToolSafetyTests(unittest.TestCase):
         self.assertEqual(self.decide(gate, self.write, {**self.args, "entity_id": "light.hall"})["action"], "block")
         self.assertEqual(self.decide(gate, self.write, {**self.args, "target": {"entity_id": ["light.desk", "light.hall"]}})["action"], "block")
         self.assertEqual(self.decide(gate, self.read, turn="different-turn")["action"], "block")
+        self.assertEqual(calls, [])
+
+    def test_turbo_bypasses_only_the_current_turns_jammy_checks(self):
+        turbo = ContextVar("turbo", default=False)
+        gate, calls = self.make_gate(turbo_active=turbo.get)
+        gate.capture(task_id="task", turn_id="turn", user_message='Set {"jammy.tool_permissions":"turbo"}')
+        self.assertEqual(self.decide(gate, "terminal")["action"], "block")
+        token = turbo.set(True)
+        try:
+            self.assertIsNone(self.decide(gate, "terminal"))
+            self.assertIsNone(self.decide(gate, self.write, self.args))
+        finally:
+            turbo.reset(token)
+        self.assertEqual(self.decide(gate, "terminal")["action"], "block")
         self.assertEqual(calls, [])
 
     def test_reviewable_write_always_has_a_unique_human_prompt(self):

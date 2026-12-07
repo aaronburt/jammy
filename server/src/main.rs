@@ -45,6 +45,7 @@ struct Fwd {
     session_id: Option<String>,
     /// The raw query string, passed through untouched (percent-encoding and all).
     query: Option<String>,
+    turbo: bool,
 }
 
 /// Session ids are plain tokens (Jammy's are `jammy-...`); anything else is not forwarded or routed.
@@ -74,6 +75,7 @@ impl<'r> FromRequest<'r> for Fwd {
             accept: h.get_one("Accept").map(str::to_owned),
             session_id: h.get_one("X-Hermes-Session-Id").filter(|v| safe_id(v)).map(str::to_owned),
             query: r.uri().query().map(|q| q.as_str().to_owned()).filter(|q| !q.is_empty()),
+            turbo: h.get_one("X-Jammy-Permissions") == Some("turbo"),
         })
     }
 }
@@ -171,6 +173,9 @@ async fn proxy(
         url.push('?');
         url.push_str(q);
     }
+    let protected_chat = cfg.tool_safety && reqwest::Url::parse(&url).is_ok_and(|parsed| {
+        parsed.path().trim_end_matches('/').ends_with("/v1/chat/completions")
+    });
     let mut req = cfg.client.request(method, &url);
     match (&cfg.key, &fwd.authorization) {
         (Some(k), _) => req = req.bearer_auth(k),
@@ -186,16 +191,10 @@ async fn proxy(
     if let Some(id) = &fwd.session_id {
         req = req.header("X-Hermes-Session-Id", id.as_str());
     }
-    if let Some(mut b) = body {
-        if let Some(m) = &cfg.model {
-            if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&b) {
-                if v.get("model").is_some() {
-                    v["model"] = serde_json::Value::String(m.clone());
-                    b = serde_json::to_vec(&v).map(Bytes::from).unwrap_or(b);
-                }
-            }
-        }
-        req = req.body(b);
+    if let Some(body) = body {
+        let body = safety::prepare_body(body, fwd, cfg, protected_chat)
+            .map_err(|message| (Status::BadRequest, message.into()))?;
+        req = req.body(body);
     }
     let resp = req.send().await.map_err(|e| {
         (
@@ -224,13 +223,14 @@ async fn v1_get(
 #[post("/v1/<path..>", data = "<data>")]
 async fn v1_post(
     path: std::path::PathBuf,
-    fwd: Fwd,
+    mut fwd: Fwd,
     data: Data<'_>,
     cfg: &State<Config>,
 ) -> Result<Proxied, (Status, String)> {
     if cfg.tool_safety && path.file_name().is_some_and(|name| name == "approval") {
         return Err((Status::Forbidden, "Use the approval card in the live reply.".into()));
     }
+    fwd.turbo = false;
     if cfg.tool_safety {
         safety::check(&fwd, cfg).await.map_err(|message| (Status::ServiceUnavailable, message))?;
     }

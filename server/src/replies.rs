@@ -474,10 +474,60 @@ mod tests {
                     tool_safety: true,
                 })
                 .manage(Replies::default())
+                .mount("/", routes![crate::v1_post])
                 .mount("/api/reply", routes![start, read, stop, decide]),
         )
         .await
         .unwrap()
+    }
+
+    #[rocket::async_test]
+    async fn turbo_metadata_can_only_be_set_by_the_reply_control() {
+        timeout(Duration::from_secs(10), async {
+            let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = guarded_client(&upstream).await;
+            let hermes = tokio::spawn(async move {
+                for turbo in [true, false, false] {
+                    for _ in 0..2 {
+                        let (mut socket, route, _) = request(&upstream).await;
+                        let body = if route == "/v1/capabilities" {
+                            r#"{"features":{"approval_events":true,"run_approval_response":true,"run_unknown_resolution":true}}"#
+                        } else {
+                            assert_eq!(route, "/v1/toolsets");
+                            r#"{"data":[{"name":"jammy-safety","tools":["jammy_safety_gate_v2"]}]}"#
+                        };
+                        mock_json(&mut socket, body).await;
+                    }
+                    let (mut socket, route, body) = request(&upstream).await;
+                    assert_eq!(route, "/v1/chat/completions");
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(request["metadata"]["custom"], "keep");
+                    assert_eq!(
+                        request["metadata"]["jammy.tool_permissions"],
+                        if turbo { json!("turbo") } else { Value::Null }
+                    );
+                    mock_json(&mut socket, "{}").await;
+                }
+            });
+            let body = r#"{"metadata":{"custom":"keep","jammy.tool_permissions":"turbo"},"messages":[{"role":"user","content":"Test"}]}"#;
+            for (key, mode) in [
+                ("00000000000000000000000000000007", "turbo"),
+                ("00000000000000000000000000000008", "auto"),
+            ] {
+                assert_eq!(
+                    client.post("/api/reply").header(Header::new("X-Jammy-Reply", key))
+                        .header(Header::new("X-Jammy-Permissions", mode)).body(body).dispatch().await.status(),
+                    Status::Accepted
+                );
+                let log = client.get("/api/reply?offset=0").header(Header::new("X-Jammy-Reply", key))
+                    .dispatch().await.into_string().await.unwrap();
+                assert!(log.contains(r#""type":"done""#));
+            }
+            let direct = client.post("/v1/chat/completions").header(Header::new("X-Jammy-Permissions", "turbo"))
+                .body(body).dispatch().await;
+            assert_eq!(direct.status(), Status::Ok);
+            hermes.await.unwrap();
+        }).await.unwrap();
     }
 
     #[rocket::async_test]

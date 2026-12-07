@@ -1,8 +1,52 @@
 use super::{proxy, safe_id, Config, Fwd};
 use reqwest::Method;
+use rocket::http::hyper::body::Bytes;
 use rocket::tokio::time::timeout;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+
+const PERMISSIONS_KEY: &str = "jammy.tool_permissions";
+
+pub fn prepare_body(
+    body: Bytes,
+    fwd: &Fwd,
+    cfg: &Config,
+    protected_chat: bool,
+) -> Result<Bytes, &'static str> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+        return if protected_chat {
+            Err("Tool safety requires a valid JSON chat request.")
+        } else {
+            Ok(body)
+        };
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Ok(body);
+    };
+    let mut changed = false;
+    if let Some(model) = cfg.model.as_ref().filter(|_| object.contains_key("model")) {
+        object.insert("model".into(), json!(model));
+        changed = true;
+    }
+    if let Some(metadata) = object.get_mut("metadata").and_then(Value::as_object_mut) {
+        changed |= metadata.remove(PERMISSIONS_KEY).is_some();
+    }
+    if fwd.turbo && protected_chat {
+        let metadata = object.entry("metadata").or_insert_with(|| json!({}));
+        if !metadata.is_object() {
+            *metadata = json!({});
+        }
+        metadata[PERMISSIONS_KEY] = json!("turbo");
+        changed = true;
+    }
+    if changed {
+        serde_json::to_vec(&value)
+            .map(Bytes::from)
+            .map_err(|_| "Jammy could not encode the tool permission mode.")
+    } else {
+        Ok(body)
+    }
+}
 
 pub async fn check(fwd: &Fwd, cfg: &Config) -> Result<(), String> {
     let control = control_headers(fwd);
@@ -28,12 +72,16 @@ pub async fn check(fwd: &Fwd, cfg: &Config) -> Result<(), String> {
         capabilities.is_some_and(|v| {
             v["features"]["approval_events"] == true
                 && v["features"]["run_approval_response"] == true
+                && (!fwd.turbo || v["features"]["run_unknown_resolution"] == true)
         }) && toolsets.is_some_and(|v| {
             v["data"].as_array().is_some_and(|entries| {
                 entries.iter().any(|entry| {
                     entry["name"] == "jammy-safety"
                         && entry["tools"].as_array().is_some_and(|tools| {
-                            tools.iter().any(|tool| tool == "jammy_safety_gate_v1")
+                            tools.iter().any(|tool| {
+                                tool == "jammy_safety_gate_v2"
+                                    || (!fwd.turbo && tool == "jammy_safety_gate_v1")
+                            })
                         })
                 })
             })
@@ -44,6 +92,8 @@ pub async fn check(fwd: &Fwd, cfg: &Config) -> Result<(), String> {
         .unwrap_or(false)
     {
         Ok(())
+    } else if fwd.turbo {
+        Err("Turbo needs the updated Jammy safety plugin and Hermes session authority. The request was held.".into())
     } else {
         Err("Tool safety is enabled, but Hermes did not advertise the Jammy safety plugin and approval API. The request was held.".into())
     }
@@ -56,6 +106,7 @@ pub fn control_headers(fwd: &Fwd) -> Fwd {
         accept: Some("application/json".into()),
         session_id: None,
         query: None,
+        turbo: false,
     }
 }
 
