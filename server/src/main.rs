@@ -10,6 +10,7 @@
 #[macro_use]
 extern crate rocket;
 
+mod handoff;
 mod replies;
 
 use futures_util::TryStreamExt;
@@ -53,6 +54,10 @@ fn safe_id(id: &str) -> bool {
 /// Only sessions Jammy itself created (`jammy-...`) may be renamed or deleted through this server.
 fn is_jammy_id(id: &str) -> bool {
     safe_id(id) && id.starts_with("jammy-")
+}
+
+fn valid_token(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[rocket::async_trait]
@@ -305,4 +310,6 @@ fn rocket() -> _ {
         .mount("/", routes![index, healthz, v1_get, v1_post, sessions_list, session_messages, session_rename, session_delete])
         .manage(replies::Replies::default())
         .mount("/api/reply", routes![replies::start, replies::read, replies::stop])
+        .manage(handoff::Handoffs::default())
+        .mount("/api/handoff", routes![handoff::create, handoff::claim])
 }

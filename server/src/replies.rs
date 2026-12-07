@@ -1,4 +1,4 @@
-use super::{proxy, Config, Fwd};
+use super::{proxy, valid_token, Config, Fwd};
 use futures_util::TryStreamExt;
 use reqwest::Method;
 use rocket::data::{Data, ToByteUnit};
@@ -69,9 +69,7 @@ impl<'r> FromRequest<'r> for ReplyId {
 
     async fn from_request(req: &'r Request<'_>) -> Outcome<Self, ()> {
         match req.headers().get_one("X-Jammy-Reply") {
-            Some(id) if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Outcome::Success(Self(id.to_owned()))
-            }
+            Some(id) if valid_token(id) => Outcome::Success(Self(id.to_owned())),
             _ => Outcome::Error((Status::BadRequest, ())),
         }
     }
