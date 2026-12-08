@@ -11,6 +11,8 @@
 extern crate rocket;
 
 mod handoff;
+mod goals;
+mod outputs;
 mod replies;
 mod safety;
 
@@ -33,6 +35,8 @@ struct Config {
     page: Arc<str>,
     client: reqwest::Client,
     tool_safety: bool,
+    outputs: Option<Arc<outputs::Outputs>>,
+    goals: Option<goals::Gateway>,
 }
 
 /// Request headers we may forward to Hermes.
@@ -82,10 +86,11 @@ impl<'r> FromRequest<'r> for Fwd {
 
 /// Patch the page: default endpoint -> same origin, and tell it whether the
 /// server holds the key. Fails at startup if the page changed shape.
-fn patch_page(html: &str, tool_safety: bool) -> Result<String, String> {
+fn patch_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<String, String> {
     let mut s = html.replace("\r\n", "\n");
     let safety = format!("const toolSafety = {tool_safety};");
-    let swaps: [(&str, &str); 8] = [
+    let goals = format!("const nativeGoals = {native_goals};");
+    let swaps: [(&str, &str); 9] = [
         // Endpoint and key come from .env on the server, so the page never
         // holds them: hide those two Settings fields.
         (
@@ -114,6 +119,7 @@ fn patch_page(html: &str, tool_safety: bool) -> Result<String, String> {
             "const servedByJammy = true;",
         ),
         ("const toolSafety = false;", &safety),
+        ("const nativeGoals = false;", &goals),
         (
             "</head>",
             "<style>[hidden]{display:none!important}</style>\n</head>",
@@ -298,10 +304,18 @@ fn rocket() -> _ {
         std::process::exit(1);
     });
     let tool_safety = std::env::var("JAMMY_TOOL_SAFETY").as_deref() == Ok("1");
-    let page = patch_page(&raw, tool_safety).unwrap_or_else(|e| {
+    let goals = goals::Gateway::from_env().unwrap_or_else(|e| {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
+    let page = patch_page(&raw, tool_safety, goals.is_some()).unwrap_or_else(|e| {
+        eprintln!("jammy: {e}");
+        std::process::exit(1);
+    });
+    let outputs = outputs::Outputs::from_env().unwrap_or_else(|e| {
+        eprintln!("jammy: can't open JAMMY_FILES_DIR: {e}");
+        std::process::exit(1);
+    }).map(Arc::new);
     println!("jammy: proxying /v1/ and /api/sessions to {upstream}");
     if let Some(m) = &model { println!("jammy: model forced to {m}"); }
     println!(
@@ -318,10 +332,12 @@ fn rocket() -> _ {
         .merge(("port", std::env::var("ROCKET_PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8080)))
         .merge(("log_level", "normal"));
     rocket::custom(figment)
-        .manage(Config { upstream, key, model, page: page.into(), client, tool_safety })
+        .manage(Config { upstream, key, model, page: page.into(), client, tool_safety, outputs, goals })
         .mount("/", routes![index, healthz, v1_get, v1_post, sessions_list, session_messages, session_rename, session_delete])
         .manage(replies::Replies::default())
         .mount("/api/reply", routes![replies::start, replies::read, replies::stop, replies::decide])
+        .mount("/api/outputs", routes![outputs::download])
+        .mount("/api/goals", routes![goals::status])
         .manage(handoff::Handoffs::default())
         .mount("/api/handoff", routes![handoff::create, handoff::claim])
 }

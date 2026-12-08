@@ -74,6 +74,51 @@ inside the same LXC/VM and use `HERMES_URL=http://host.docker.internal:8642`.
 To check: `docker exec jammy wget -qO- --header "Authorization: Bearer KEY" $HERMES_URL/v1/models`
 or use **Test connection** in Jammy's Settings.
 
+## Generated files
+
+Create a dedicated output folder that Hermes can write to and Jammy can read.
+If they run on different hosts, mount the same shared folder on both. Set
+`JAMMY_FILES_DIR` to the path Jammy sees and `JAMMY_HERMES_FILES_DIR` to the
+path Hermes's tools see. If the paths are the same, the second setting is
+optional. When tool safety is enabled, the existing Hermes policy also needs
+to allow writes to this folder.
+
+For example, a Compose override for Hermes running on the Docker host can use
+the following configuration. Create `/srv/jammy-exports` and set permissions
+for the Hermes tool user and the Jammy container before starting it.
+
+```yaml
+services:
+  jammy:
+    environment:
+      JAMMY_FILES_DIR: /exports
+      JAMMY_HERMES_FILES_DIR: /srv/jammy-exports
+    volumes:
+      - /srv/jammy-exports:/exports:ro
+```
+
+Ask Jammy to create a file. Finished files appear under the reply. Each reply
+gets its own output subfolder. Downloads support up to 50 MiB per file and
+20 files per reply. Text previews support up to 1 MiB, and PDF and common
+image previews support up to 20 MiB. Files remain available while they stay
+in the shared folder. Manage retention on the host that owns the folder.
+
+## Hermes goals
+
+For read-only goal status, Jammy connects to the same Hermes WebSocket gateway
+that serves Desktop. Configure a Hermes deployment session token and use the
+gateway for the same profile as the chat API.
+
+Set `JAMMY_HERMES_GOALS_URL` to that gateway's full WebSocket address, such as
+`wss://hermes.example.com/api/ws`, and `JAMMY_HERMES_GOALS_TOKEN` to the
+deployment session token. Both settings belong on the Jammy server. See
+[Hermes Desktop authentication](https://hermesagent.com/docs/user-guide/desktop).
+
+Open **Chat tools → Goals** to see the objective and status for the current
+Hermes chat and recent sessions. Type `@goal` in the composer to attach a
+snapshot to the next message, or use **Attach to message** in the Goals panel.
+Create and control persistent goals in Hermes with its `/goal` command.
+
 ## Security
 
 Hermes runs tools, including a terminal, on its machine. Because the server holds
