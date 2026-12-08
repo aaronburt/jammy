@@ -5,6 +5,7 @@ A chat window for a Hermes agent, with a jam-jar personality. One small Rust (Ro
 - `web/index.html` is the whole UI (a single file).
 - `server/` is the Rocket server that serves it and proxies `/v1/*` (chat) and `/api/sessions` (History) to Hermes.
 - **History** lists Jammy chats and sessions from Hermes and shows which replies are running, need approval, or are new. Pin chats to keep them at the top in this browser. Search a saved Jammy chat by message text and open a matching snippet to jump to it. Hermes sessions require the sessions API and can be enabled under Settings → History.
+- **Chat links** use the chat ID in the address bar (`#chat=<id>`). Copy the URL to reopen a Jammy chat saved in this browser, or open Jammy without the ID to start a fresh conversation. An unsent draft from the new-chat screen is saved as a chat in History when you reopen the bare URL.
 - **Live replies** can run in separate chats at the same time, with Stop and approvals scoped to the open chat. Replies keep running on the Jammy server if the browser disconnects and catch up when it returns or reloads, even with Hermes history turned off.
 - **Drafts** keep unsent text and attachments in their own chat in this browser. Scroll up while a reply is arriving and use **Jump to latest** when you're ready to return to it.
 - **Continue on another device** creates a link in the chat header. Open it on your other device within 10 minutes to pick up the chat, its attached files, and any live reply. Each link can be claimed by one browser.
