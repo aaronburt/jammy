@@ -162,10 +162,17 @@ pub async fn start(
     let replies = replies.inner().clone();
     tokio::spawn(async move {
         let started = Instant::now();
+        let mut body: Bytes = body.into_inner().into();
+        let outputs = cfg.outputs.clone();
+        let mut output_id = None;
+        if let Some((id, prepared)) = outputs.as_ref().and_then(|files| files.prepare(&body)) {
+            output_id = Some(id);
+            body = prepared.into();
+        }
         let mut terminal = tokio::select! {
             biased;
             _ = reply.stop.notified() => json!({ "type": "stopped" }),
-            result = timeout(Duration::from_secs(3600), record(&reply, fwd, body.into_inner().into(), cfg, started)) => {
+            result = timeout(Duration::from_secs(3600), record(&reply, fwd, body, cfg, started)) => {
                 match result {
                     Ok(Ok(())) => json!({ "type": "done" }),
                     Ok(Err(message)) => json!({ "type": "error", "message": message }),
@@ -174,6 +181,13 @@ pub async fn start(
             }
         };
         terminal["ms"] = json!(started.elapsed().as_millis() as u64);
+        if terminal["type"] == "done" {
+            if let (Some(outputs), Some(id)) = (outputs, output_id) {
+                if let Ok(Some(manifest)) = tokio::task::spawn_blocking(move || outputs.manifest(&id)).await {
+                    terminal["outputs"] = manifest;
+                }
+            }
+        }
         reply.approvals.lock().unwrap().take();
         reply.log.send_modify(|log| {
             log.frames.push(frame(terminal));
@@ -472,6 +486,8 @@ mod tests {
                     page: "".into(),
                     client: reqwest::Client::new(),
                     tool_safety: true,
+                    outputs: None,
+                    goals: None,
                 })
                 .manage(Replies::default())
                 .mount("/", routes![crate::v1_post])
@@ -677,6 +693,8 @@ mod tests {
                     page: "".into(),
                     client: reqwest::Client::new(),
                     tool_safety: false,
+                    outputs: None,
+                    goals: None,
                 })
                 .manage(Replies::default())
                 .mount("/api/reply", routes![start, read, stop]);
