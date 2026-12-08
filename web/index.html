@@ -790,7 +790,7 @@ button { cursor: pointer; }
   let theme = store.get("theme", "system");
   let ui = Object.assign({ hist: false, bench: true }, store.get("ui", {}));
   let convs = store.get("convs", []);
-  let activeId = store.get("active", null);
+  let activeId = null;
   let bannerDismissed = store.get("bannerDismissed", false);
   const replies = new Map();
   const activeReply = () => replies.get(activeId);
@@ -801,7 +801,7 @@ button { cursor: pointer; }
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const privateKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   const isPrivateKey = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
-  const save = () => { store.set("convs", convs); store.set("active", activeId && String(activeId).startsWith("r:") ? null : activeId); };
+  const save = () => store.set("convs", convs);
   const active = () => convs.find((c) => c.id === activeId) || (view && view.id === activeId ? view : null);
   const contextKeep = (value) => Number.isFinite(value) ? Math.max(4, Math.min(60, Math.round(value))) : 20;
   const compactOptions = (c) => c?.compaction || { enabled: settings.autoCompact === true, keep: contextKeep(settings.compactKeep) };
@@ -1086,7 +1086,7 @@ button { cursor: pointer; }
   const chatHids = () => new Set(convs.flatMap((c) => c.hids || (c.hid ? [c.hid] : [])));
   const kindOf = (s) => (isJammySid(s.id) ? "jammy" : s.source || "hermes");
   const labelOf = (s) => (isJammySid(s.id) ? "Jammy" : SRC[s.source] || (s.source ? s.source.replace(/[_-]+/g, " ") : "Hermes"));
-  const sTitle = (s) => s.title || s.preview.slice(0, 60) || "Untitled session";
+  const sTitle = (s) => s.title || s.preview?.slice(0, 60) || "Untitled session";
   const historyPattern = (term) => term ? new RegExp(term.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "iu") : null;
   const chatPins = new Map(store.get("chatPins", []));
   const saveChatPins = () => store.set("chatPins", [...chatPins]);
@@ -1200,7 +1200,21 @@ button { cursor: pointer; }
     });
     if (showH && !settings.demo && remote.more && !pattern) { const m = document.createElement("button"); m.type = "button"; m.className = "hmore"; m.textContent = remote.loading ? "Loading…" : "Show older Hermes sessions"; m.onclick = () => loadRemote(true); nav.appendChild(m); }
   }
-  function selectChat(id) {
+  function selectChat(id, replace = false) {
+    const pending = id === null && drafts.get(null);
+    if (pending && (pending.text || pending.refs.length)) {
+      const c = newConv();
+      c.title = titleFrom(pending.text);
+      moveDraft(null, c.id);
+      save();
+    }
+    const hash = id ? "#chat=" + encodeURIComponent(id) : "";
+    if (location.hash !== hash) {
+      const url = new URL(location.href);
+      url.hash = hash;
+      if (replace) history.replaceState(history.state, "", url);
+      else history.pushState(history.state, "", url);
+    }
     if (id !== activeId) {
       clearTimeout(resyncTimer);
       scrollPositions.set(activeId, { top: scroller.scrollTop, stick });
@@ -1216,8 +1230,10 @@ button { cursor: pointer; }
     delete c.unreadReply;
     return true;
   }
-  function open(id, messageId) {
-    view = null; selectChat(id); markReplyRead(active()); save(); renderAll(); if (isPhone()) closeNav();
+  function open(id, messageId, replace = false) {
+    view = null; selectChat(id, replace);
+    if (markReplyRead(active()) || (id && !replace)) save();
+    renderAll(); if (isPhone()) closeNav();
     if (messageId) {
       const target = column.querySelector(`.msg[data-id="${CSS.escape(messageId)}"]`);
       if (target) {
@@ -1230,16 +1246,18 @@ button { cursor: pointer; }
     }
     const c = active(), last = c?.messages.at(-1);
     if (last?.reply && servedByJammy && !activeReply()) run(c, last);
-    else if (last && openReply(last)) resyncActive();
+    else if (replace || (last && openReply(last))) resyncActive();
   }
 
   // A Hermes session, opened for reading (and continuing, which copies it into a Jammy chat)
-  async function openRemote(s) {
+  async function openRemote(s, replace = false) {
     const id = "r:" + s.id;
     const v = view = { id, remote: true, readonly: true, sid: s.id, own: isJammySid(s.id), label: labelOf(s), title: sTitle(s), messages: [], loading: true, failed: "", created: s.at, updated: s.at, demo: !!s.demo };
-    selectChat(id); save(); renderAll(); if (isPhone()) closeNav();
-    try { v.messages = normMessages(settings.demo ? demoMessages(s) : await hermesApi("GET", `/sessions/${encodeURIComponent(s.id)}/messages?inline_images=false&include_compacted=true`)); }
-    catch (e) { v.failed = remoteError(e); }
+    selectChat(id, replace); renderAll(); if (isPhone()) closeNav();
+    try {
+      v.messages = normMessages(settings.demo ? demoMessages(s) : await hermesApi("GET", `/sessions/${encodeURIComponent(s.id)}/messages?inline_images=false&include_compacted=true`));
+      if (!s.title && !s.preview && v.messages.length) v.title = titleFrom(v.messages[0].content);
+    } catch (e) { v.failed = remoteError(e); }
     v.loading = false;
     if (view === v && activeId === id) { renderChat(); updateSend(); }
   }
@@ -1265,7 +1283,7 @@ button { cursor: pointer; }
     const id = "r:" + s.id;
     if (chatPins.delete(id)) saveChatPins();
     drafts.delete(id); saveDrafts();
-    if (activeId === id) { view = null; selectChat(null); save(); renderAll(); } else renderHistory();
+    if (activeId === id) { view = null; selectChat(null, true); renderAll(); } else renderHistory();
     if (!(await dropHermes(s.id))) { loadRemote(); }
   }
   // Which Hermes session a chat's next turn goes to. Editing or regenerating rewrites the chat's history, so those turns
@@ -1927,7 +1945,7 @@ button { cursor: pointer; }
     const reply = replies.get(id);
     abortFollow(id);
     convs = convs.filter((c) => c.id !== id);
-    if (activeId === id) selectChat(null);
+    if (activeId === id) selectChat(null, true);
     scrollPositions.delete(id); drafts.delete(id); saveDrafts();
     if (chatPins.delete(id)) saveChatPins();
     save(); renderAll();
@@ -2035,7 +2053,7 @@ button { cursor: pointer; }
   const drafts = new Map(savedDrafts || []);
   if (!savedDrafts) {
     const text = store.get("draft", "");
-    if (text) drafts.set(activeId, { text, refs: [] });
+    if (text) drafts.set(store.get("active", null), { text, refs: [] });
   }
   function draft(id = activeId) {
     if (!drafts.has(id)) drafts.set(id, { text: "", refs: [] });
@@ -3041,11 +3059,10 @@ button { cursor: pointer; }
         headers: { "X-Jammy-Handoff": token, "X-Jammy-Receiver": handoffReceiver() } });
       if (!res.ok) throw new Error(res.status === 404 ? "This link expired or was opened on another device. Create a new one from the original chat." : "Jammy couldn't open this handoff link.");
       const snapshot = await res.json();
-      if (attempt !== handoffAttempt) return;
+      if (attempt !== handoffAttempt || handoffToken() !== token) return;
       const id = await restoreChat(snapshot, attempt);
-      if (attempt !== handoffAttempt) return;
-      history.replaceState(history.state, "", location.pathname + location.search);
-      handoffDialog.close(); open(id);
+      if (attempt !== handoffAttempt || handoffToken() !== token) return;
+      handoffDialog.close(); open(id, undefined, true);
     } catch (err) { handoffFailed(attempt, err, () => claimHandoff(token)); }
   }
 
@@ -3062,7 +3079,24 @@ button { cursor: pointer; }
     if (err.name !== "AbortError") handoffFeedback.textContent = "Sharing couldn't open. Copy the link instead.";
   });
   const handoffToken = () => location.hash.startsWith("#handoff=") && isPrivateKey(location.hash.slice(9)) ? location.hash.slice(9) : null;
-  addEventListener("hashchange", () => { const token = handoffToken(); if (servedByJammy && token) claimHandoff(token); });
+  function openFromLocation() {
+    const token = handoffToken();
+    if (servedByJammy && token) { claimHandoff(token); return; }
+    if (handoffDialog.open) handoffDialog.close();
+    const id = new URLSearchParams(location.hash.slice(1)).get("chat");
+    if (id && convs.some((c) => c.id === id)) { open(id, undefined, true); return; }
+    if (id?.startsWith("r:") && wantsHermes()) {
+      const sid = id.slice(2);
+      const sessions = settings.demo ? demoRemote() : remote.list;
+      const session = sessions.find((s) => s.id === sid) || chatPins.get(id);
+      if (session && !!session.demo === settings.demo) { openRemote(session, true); return; }
+      if (canApi() && /^[\w.:-]{1,128}$/.test(sid) && sid !== "." && sid !== "..") {
+        openRemote({ id: sid, at: 0 }, true); return;
+      }
+    }
+    open(null, undefined, true);
+  }
+  addEventListener("hashchange", openFromLocation);
 
   const chatTools = $("chatTools"), workDialog = $("workDialog"), workContent = $("workContent");
   let summaryController;
@@ -3282,9 +3316,8 @@ button { cursor: pointer; }
   convs.forEach((c) => c.messages.forEach((m) => { delete m.waiting; }));
   if (!savedDrafts) saveDrafts();
   drafts.forEach(restoreDraftRefs);
-  loadDraft();
-  if (markReplyRead(active())) save();
-  renderAll();
+  if (servedByJammy && handoffToken()) { loadDraft(); renderAll(); }
+  openFromLocation();
   loadRemote();
   if (servedByJammy) {
     for (const c of convs) {
@@ -3292,8 +3325,6 @@ button { cursor: pointer; }
       if (last?.reply) run(c, last);
     }
   }
-  if (servedByJammy && handoffToken()) claimHandoff(handoffToken());
-  else resyncActive();
 })();
 </script>
 </body>
