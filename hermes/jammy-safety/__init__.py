@@ -49,6 +49,49 @@ def load_policy(value):
     return frozenset(reads), {name: frozenset(map(compact, args)) for name, args in writes.items()}
 
 
+# Hermes has no public API for "can this turn show an approval prompt?", so the plugin reads these internals. Check
+# them when the plugin loads, so a Hermes upgrade that renames one fails loudly instead of silently blocking every action.
+REQUIRED_INTERNALS = {
+    "approval.context": ("_get_approval_mode", "_get_approval_transport_config", "get_current_session_key"),
+    "approval.gate": ("_yolo_active", "_presence", "_gateway_notify_cb"),
+}
+
+
+def check_internals(modules):
+    missing = [
+        f"{module}.{name}"
+        for module, names in REQUIRED_INTERNALS.items()
+        for name in names
+        if not callable(getattr(modules[module], name, None))
+    ]
+    if missing:
+        raise RuntimeError(
+            "Jammy tool safety doesn't support this Hermes version. Missing: " + ", ".join(missing)
+            + ". Update the jammy-safety plugin or use a supported Hermes release."
+        )
+
+
+def approval_check(context, gate):
+    """Return a function that says whether the current turn can show an approval prompt in Jammy."""
+    warned = []
+
+    def can_ask():
+        try:
+            if context._get_approval_mode() != "manual" or gate._yolo_active():
+                return False
+            if context._get_approval_transport_config()[0] != "builtin":
+                return False
+            _, _, gateway, ask = gate._presence()
+            return bool(gateway or ask) and gate._gateway_notify_cb(context.get_current_session_key()) is not None
+        except Exception:
+            if not warned:
+                warned.append(True)
+                LOG.error("Jammy tool safety couldn't read Hermes's approval state, so changes are blocked", exc_info=True)
+            return False
+
+    return can_ask
+
+
 def block(message):
     return {"action": "block", "message": f"Jammy tool safety: {message}"}
 
@@ -123,6 +166,8 @@ def register(ctx):
     from agent.redact import redact_sensitive_text
     from approval import context, gate
 
+    check_internals({"approval.context": context, "approval.gate": gate})
+
     def turbo_active():
         try:
             from gateway.session_api_turn import api_execution
@@ -131,14 +176,6 @@ def register(ctx):
         request = api_execution.get()
         metadata = request.get("relay_metadata") if request else None
         return isinstance(metadata, dict) and metadata.get("jammy.tool_permissions") == "turbo"
-
-    def can_ask():
-        if context._get_approval_mode() != "manual" or gate._yolo_active():
-            return False
-        if context._get_approval_transport_config()[0] != "builtin":
-            return False
-        _, _, gateway, ask = gate._presence()
-        return (gateway or ask) and gate._gateway_notify_cb(context.get_current_session_key()) is not None
 
     def review(payload):
         result = ctx.llm.complete(
@@ -152,7 +189,7 @@ def register(ctx):
 
     path = os.environ.get("JAMMY_SAFETY_POLICY")
     policy = load_policy(json.loads(Path(path).read_text(encoding="utf-8")) if path else {})
-    safety = Gate(policy, review, redact, can_ask, turbo_active)
+    safety = Gate(policy, review, redact, approval_check(context, gate), turbo_active)
     ctx.register_auxiliary_task(TASK, display_name="Jammy tool safety", description="Review a proposed tool action against the current request.")
     ctx.register_hook("pre_llm_call", safety.capture)
     ctx.register_hook("pre_tool_call", safety.decide)
