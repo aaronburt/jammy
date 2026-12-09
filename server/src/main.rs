@@ -1,11 +1,14 @@
-//! Jammy server: serves the Jammy page and reverse-proxies /v1/* (chat) and the
-//! /api/sessions routes (History) to Hermes.
+//! Jammy server: serves the Jammy page and its assets, and reverse-proxies /v1/* (chat)
+//! and the /api/sessions routes (History) to Hermes.
 //!
 //! Config comes from the environment (.env via docker compose), never the page:
 //!      HERMES_URL (default http://host.docker.internal:8642),
 //!      HERMES_API_KEY (optional; the server adds the Bearer key),
 //!      HERMES_MODEL (optional; overrides the model name in chat requests),
-//!      JAMMY_PAGE (path to the page, default /app/index.html).
+//!      JAMMY_WEB (the web folder with index.html and assets/, default /app/web),
+//!      JAMMY_TOOL_SAFETY (1 to require the jammy-safety Hermes plugin),
+//!      JAMMY_FILES_DIR and JAMMY_HERMES_FILES_DIR (generated files, see outputs.rs),
+//!      JAMMY_HERMES_GOALS_URL and JAMMY_HERMES_GOALS_TOKEN (native goals, see goals.rs).
 
 #[macro_use]
 extern crate rocket;
@@ -18,6 +21,8 @@ mod safety;
 
 use futures_util::TryStreamExt;
 use rocket::data::{Data, ToByteUnit};
+use rocket::fairing::AdHoc;
+use rocket::fs::FileServer;
 use rocket::http::hyper::body::Bytes;
 use rocket::http::{ContentType, Header, Status};
 use rocket::request::{FromRequest, Outcome, Request};
@@ -35,6 +40,7 @@ struct Config {
     page: Arc<str>,
     client: reqwest::Client,
     tool_safety: bool,
+    safety_ready: Arc<safety::ReadyCache>,
     outputs: Option<Arc<outputs::Outputs>>,
     goals: Option<goals::Gateway>,
 }
@@ -84,54 +90,43 @@ impl<'r> FromRequest<'r> for Fwd {
     }
 }
 
-/// Patch the page: default endpoint -> same origin, and tell it whether the
-/// server holds the key. Fails at startup if the page changed shape.
-fn patch_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<String, String> {
-    let mut s = html.replace("\r\n", "\n");
-    let safety = format!("const toolSafety = {tool_safety};");
-    let goals = format!("const nativeGoals = {native_goals};");
-    let swaps: [(&str, &str); 9] = [
-        // Endpoint and key come from .env on the server, so the page never
-        // holds them: hide those two Settings fields.
-        (
-            "<div class=\"field\">\n      <label for=\"sEndpoint\">",
-            "<div class=\"field\" hidden>\n      <label for=\"sEndpoint\">",
-        ),
-        (
-            "<div class=\"field\">\n      <label for=\"sKey\">",
-            "<div class=\"field\" hidden>\n      <label for=\"sKey\">",
-        ),
-        (
-            "\"http://127.0.0.1:8642/v1/chat/completions\"",
-            "location.origin + \"/v1/chat/completions\"",
-        ),
-        // Always use this server, whatever an old browser save says.
-        (
-            "}, store.get(\"settings\", {}));",
-            "}, store.get(\"settings\", {}), { endpoint: location.origin + \"/v1/chat/completions\", key: \"\" });",
-        ),
-        (
-            "if (!settings.key) throw",
-            "if (false) throw",
-        ),
-        (
-            "const servedByJammy = false;",
-            "const servedByJammy = true;",
-        ),
-        ("const toolSafety = false;", &safety),
-        ("const nativeGoals = false;", &goals),
-        (
-            "</head>",
-            "<style>[hidden]{display:none!important}</style>\n</head>",
-        ),
-    ];
-    for (from, to) in swaps {
-        if !s.contains(from) {
-            return Err(format!("page no longer contains expected text: {from}"));
-        }
-        s = s.replace(from, to);
+/// The page carries an empty config block that the server fills in when it starts.
+const CONFIG_SLOT: &str = r#"<script id="jammy-config" type="application/json">{}</script>"#;
+
+/// Fill in the page's config block. Fails at startup if the page has no config block.
+fn render_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<String, String> {
+    if html.matches(CONFIG_SLOT).count() != 1 {
+        return Err(format!("the page must contain {CONFIG_SLOT} exactly once"));
     }
-    Ok(s)
+    let config = serde_json::json!({ "toolSafety": tool_safety, "nativeGoals": native_goals })
+        .to_string()
+        .replace('<', "\\u003c");
+    let block = format!(r#"<script id="jammy-config" type="application/json">{config}</script>"#);
+    Ok(html.replace(CONFIG_SLOT, &block))
+}
+
+/// The page loads only its own scripts, styles and fonts, and talks only to this server.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
+    font-src 'self'; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; \
+    form-action 'none'; frame-ancestors 'none'";
+
+fn security_headers() -> AdHoc {
+    AdHoc::on_response("Security headers", |req, res| {
+        Box::pin(async move {
+            for (name, value) in [
+                ("Content-Security-Policy", CSP),
+                ("X-Content-Type-Options", "nosniff"),
+                ("Referrer-Policy", "no-referrer"),
+            ] {
+                if !res.headers().contains(name) {
+                    res.set_header(Header::new(name, value));
+                }
+            }
+            if req.uri().path().starts_with("/assets/") {
+                res.set_header(Header::new("Cache-Control", "no-cache"));
+            }
+        })
+    })
 }
 
 #[get("/")]
@@ -298,9 +293,10 @@ fn rocket() -> _ {
     }
     let key = std::env::var("HERMES_API_KEY").ok().filter(|k| !k.is_empty());
     let model = std::env::var("HERMES_MODEL").ok().filter(|m| !m.is_empty());
-    let page_path = std::env::var("JAMMY_PAGE").unwrap_or_else(|_| "/app/index.html".into());
+    let web = std::path::PathBuf::from(std::env::var("JAMMY_WEB").unwrap_or_else(|_| "/app/web".into()));
+    let page_path = web.join("index.html");
     let raw = std::fs::read_to_string(&page_path).unwrap_or_else(|e| {
-        eprintln!("jammy: can't read {page_path}: {e}");
+        eprintln!("jammy: can't read {}: {e}", page_path.display());
         std::process::exit(1);
     });
     let tool_safety = std::env::var("JAMMY_TOOL_SAFETY").as_deref() == Ok("1");
@@ -308,7 +304,7 @@ fn rocket() -> _ {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
-    let page = patch_page(&raw, tool_safety, goals.is_some()).unwrap_or_else(|e| {
+    let page = render_page(&raw, tool_safety, goals.is_some()).unwrap_or_else(|e| {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
@@ -320,7 +316,11 @@ fn rocket() -> _ {
     if let Some(m) = &model { println!("jammy: model forced to {m}"); }
     println!(
         "jammy: {}",
-        if key.is_some() { "API key is added by the server" } else { "no HERMES_API_KEY; paste the key in Jammy's Settings" }
+        if key.is_some() {
+            "API key is added by the server"
+        } else {
+            "no HERMES_API_KEY; requests pass on an Authorization header from a reverse proxy, if there is one"
+        }
     );
 
     let client = reqwest::Client::builder()
@@ -332,12 +332,41 @@ fn rocket() -> _ {
         .merge(("port", std::env::var("ROCKET_PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8080)))
         .merge(("log_level", "normal"));
     rocket::custom(figment)
-        .manage(Config { upstream, key, model, page: page.into(), client, tool_safety, outputs, goals })
+        .manage(Config {
+            upstream,
+            key,
+            model,
+            page: page.into(),
+            client,
+            tool_safety,
+            safety_ready: Default::default(),
+            outputs,
+            goals,
+        })
+        .attach(security_headers())
         .mount("/", routes![index, healthz, v1_get, v1_post, sessions_list, session_messages, session_rename, session_delete])
+        .mount("/assets", FileServer::from(web.join("assets")))
         .manage(replies::Replies::default())
         .mount("/api/reply", routes![replies::start, replies::read, replies::stop, replies::decide])
         .mount("/api/outputs", routes![outputs::download])
         .mount("/api/goals", routes![goals::status])
         .manage(handoff::Handoffs::default())
         .mount("/api/handoff", routes![handoff::create, handoff::claim])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_config_block_is_filled_in_once_and_cannot_break_out_of_its_script() {
+        let page = format!("<head>{CONFIG_SLOT}</head>");
+        let rendered = render_page(&page, true, false).unwrap();
+        assert_eq!(
+            rendered,
+            r#"<head><script id="jammy-config" type="application/json">{"nativeGoals":false,"toolSafety":true}</script></head>"#
+        );
+        assert!(render_page("<head></head>", false, false).is_err());
+        assert!(render_page(&format!("{CONFIG_SLOT}{CONFIG_SLOT}"), false, false).is_err());
+    }
 }

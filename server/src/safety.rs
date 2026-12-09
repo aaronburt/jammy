@@ -3,9 +3,27 @@ use reqwest::Method;
 use rocket::http::hyper::body::Bytes;
 use rocket::tokio::time::timeout;
 use serde_json::{json, Value};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const PERMISSIONS_KEY: &str = "jammy.tool_permissions";
+/// How long a successful plugin check is trusted before Hermes is asked again.
+const READY_FOR: Duration = Duration::from_secs(60);
+
+/// Remembers when Hermes last advertised the safety plugin, for Auto and for Turbo, so that
+/// every message doesn't cost two extra requests. Failures are never cached.
+#[derive(Default)]
+pub struct ReadyCache(Mutex<[Option<Instant>; 2]>);
+
+impl ReadyCache {
+    fn fresh(&self, turbo: bool) -> bool {
+        self.0.lock().unwrap()[turbo as usize].is_some_and(|at| at.elapsed() < READY_FOR)
+    }
+
+    fn mark(&self, turbo: bool) {
+        self.0.lock().unwrap()[turbo as usize] = Some(Instant::now());
+    }
+}
 
 pub fn prepare_body(
     body: Bytes,
@@ -49,6 +67,9 @@ pub fn prepare_body(
 }
 
 pub async fn check(fwd: &Fwd, cfg: &Config) -> Result<(), String> {
+    if cfg.safety_ready.fresh(fwd.turbo) {
+        return Ok(());
+    }
     let control = control_headers(fwd);
     let fetch = |path: &'static str| async {
         let mut response = proxy(Method::GET, path.into(), &control, None, cfg)
@@ -91,6 +112,7 @@ pub async fn check(fwd: &Fwd, cfg: &Config) -> Result<(), String> {
         .await
         .unwrap_or(false)
     {
+        cfg.safety_ready.mark(fwd.turbo);
         Ok(())
     } else if fwd.turbo {
         Err("Turbo needs the updated Jammy safety plugin and Hermes session authority. The request was held.".into())

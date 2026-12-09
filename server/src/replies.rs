@@ -486,6 +486,7 @@ mod tests {
                     page: "".into(),
                     client: reqwest::Client::new(),
                     tool_safety: true,
+                    safety_ready: Default::default(),
                     outputs: None,
                     goals: None,
                 })
@@ -503,8 +504,9 @@ mod tests {
             let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = guarded_client(&upstream).await;
             let hermes = tokio::spawn(async move {
-                for turbo in [true, false, false] {
-                    for _ in 0..2 {
+                // Auto and Turbo each check the plugin once; the direct request reuses the Auto check.
+                for (index, turbo) in [true, false, false].into_iter().enumerate() {
+                    for _ in 0..if index < 2 { 2 } else { 0 } {
                         let (mut socket, route, _) = request(&upstream).await;
                         let body = if route == "/v1/capabilities" {
                             r#"{"features":{"approval_events":true,"run_approval_response":true,"run_unknown_resolution":true}}"#
@@ -693,6 +695,7 @@ mod tests {
                     page: "".into(),
                     client: reqwest::Client::new(),
                     tool_safety: false,
+                    safety_ready: Default::default(),
                     outputs: None,
                     goals: None,
                 })

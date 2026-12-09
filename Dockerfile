@@ -10,9 +10,9 @@ FROM alpine:3.20
 RUN adduser -D -H jammy
 WORKDIR /app
 COPY --from=build /src/target/release/jammy-server /app/jammy-server
-COPY web/index.html /app/index.html
+COPY web /app/web
 ENV HERMES_URL=http://host.docker.internal:8642 \
-    JAMMY_PAGE=/app/index.html \
+    JAMMY_WEB=/app/web \
     ROCKET_PORT=8080
 USER jammy
 EXPOSE 8080

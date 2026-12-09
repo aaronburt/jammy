@@ -137,6 +137,8 @@ mod tests {
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
+    // The handshake callback's signature, including its large error type, comes from tungstenite.
+    #[allow(clippy::result_large_err)]
     #[rocket::async_test]
     async fn reads_the_native_goal_after_attaching_an_existing_session() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
