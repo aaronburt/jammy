@@ -1377,15 +1377,11 @@ button { cursor: pointer; }
 
   const bucket = () => { const h = new Date().getHours(); return h >= 23 || h < 5 ? "late" : h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"; };
   const recentChats = () => convs.filter((c) => c.messages.length).sort((a, b) => b.updated - a.updated);
-  const greetKey = () => new Date().toDateString() + "|" + bucket() + "|" + recentChats().slice(0, 6).map((c) => c.title).join("|");
+  const greetKey = () => settings.aiGreet && settings.key && !settings.demo
+    ? JSON.stringify(["v2", new Date().toDateString(), bucket(), settings.name, recentChats().slice(0, 8).map((c) => c.title)])
+    : null;
   let greet = store.get("greet", null), gi = -1, greeting = false, greetFailed = "";
 
-  function localGreetings() {
-    const list = POOLS[bucket()].map(([h, p]) => ({ h, p }));
-    const r = recentChats()[0];
-    if (r) { const t = r.title.replace(/\*/g, "").slice(0, 30).trim(); list.unshift({ h: `Back to *${t}*?`, p: "We left that one mid-flight. Pick it back up, or start something new." }); }
-    return list;
-  }
   // Starter prompts from recent chats and the time of day, used when Hermes hasn't written any
   function localStarters() {
     const out = recentChats().slice(0, 2).map((c) => {
@@ -1407,15 +1403,15 @@ button { cursor: pointer; }
   const formatHead = (h) => esc(h).replace(/\*([^*]+)\*/, '<span class="grad-text">$1</span>').replace(/\*/g, "");
 
   async function ensureGreetings() {
-    if (settings.demo || !settings.key || !settings.aiGreet || greeting || replies.size) return;
+    if (greeting || replies.size) return;
     const key = greetKey();
-    if ((greet && greet.key === key) || greetFailed === key) return;
+    if (!key || greet?.key === key || greetFailed === key) return;
     greeting = true; markShuffle();
     const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 45000);
     try {
       const recent = recentChats().slice(0, 8).map((c) => "- " + c.title).join("\n") || "(none yet)";
       const when = new Date().toLocaleString([], { weekday: "long", hour: "numeric", minute: "2-digit" });
-      const brief = `It is ${when}. ${settings.name ? "The user is called " + settings.name + ". " : ""}Their recent chats:\n${recent}\n\nWrite fresh home-screen copy for your chat window. Do not use any tools. Reply with ONLY a JSON object, no markdown fences, shaped exactly like:\n{"greetings":[{"h":"headline","p":"one friendly line"}],"starters":[{"icon":"emoji","title":"short title","prompt":"a message the user could send"}]}\nGive 6 greetings and 4 starters. Headlines: at most 7 words, wrap the one word to emphasise in *asterisks*, suit the time of day, and occasionally nod to the recent chats or a light jam pun. Lines: at most 20 words. Starters should be natural follow-ups to the recent chats, or broadly useful if there are none.`;
+      const brief = `It is ${when}. ${settings.name ? "The user is called " + settings.name + ". " : ""}Their recent chats:\n${recent}\n\nWrite fresh home-screen copy for your chat window. Do not use any tools. Reply with ONLY a JSON object, no markdown fences, shaped exactly like:\n{"greetings":[{"h":"headline","p":"one friendly line"}],"starters":[{"icon":"emoji","title":"short title","prompt":"a message the user could send"}]}\nGive 6 greetings and 4 starters. Keep headlines conversational and varied. Use at most 7 words per headline and emphasise one word with *asterisks*. Most headlines should stand on their own and suit the time of day. If there is a useful follow-up to a recent chat, turn the topic into a natural invitation. For example, turn "can you see my doorbell camera?" into "Want to check the *camera* feed?". Never start with "Back to", repeat a chat title verbatim, or assume the last task is unfinished. Use jam puns sparingly. Lines: at most 20 words. Starters should be natural follow-ups to the recent chats, or broadly useful if there are none.`;
       const messages = [];
       if (settings.persona && settings.prompt.trim()) messages.push({ role: "system", content: settings.prompt.trim() });
       messages.push({ role: "user", content: brief });
@@ -1424,7 +1420,9 @@ button { cursor: pointer; }
       if (!res.ok) throw new Error("http " + res.status);
       const j = await res.json(); const txt = j.choices?.[0]?.message?.content || "";
       const data = JSON.parse((txt.match(/\{[\s\S]*\}/) || [""])[0]);
-      const list = (data.greetings || []).filter((g) => g && typeof g.h === "string" && g.h.trim() && g.h.length < 90).map((g) => ({ h: g.h.trim(), p: String(g.p || "").slice(0, 160) }));
+      const list = (data.greetings || [])
+        .filter((g) => g && typeof g.h === "string" && g.h.trim() && g.h.length < 90 && !/^back\s+to\b/i.test(g.h.replace(/\*/g, "").trim()))
+        .map((g) => ({ h: g.h.trim(), p: String(g.p || "").slice(0, 160) }));
       const starters = (data.starters || []).filter((x) => x && x.title && x.prompt).slice(0, 4).map((x) => [String(x.icon || "✨").slice(0, 4), String(x.title).slice(0, 40), String(x.prompt).slice(0, 220)]);
       if (list.length < 2) throw new Error("empty");
       greet = { key, at: Date.now(), list, starters: starters.length === 4 ? starters : null };
@@ -1540,9 +1538,9 @@ button { cursor: pointer; }
 
   function renderEmpty() {
     column.classList.add("is-empty");
-    const h = new Date().getHours(); const hi = h < 5 ? "Up late" : h < 12 ? "Morning" : h < 18 ? "Afternoon" : "Evening";
-    const ai = greet && greet.key === greetKey() ? greet : null;
-    const list = ai ? ai.list : localGreetings();
+    const key = greetKey();
+    const ai = key && greet?.key === key ? greet : null;
+    const list = ai ? ai.list : POOLS[bucket()].map(([h, p]) => ({ h, p }));
     if (gi < 0) gi = Math.floor(Math.random() * 100);
     const g = list[gi % list.length];
     const starters = (ai && ai.starters ? ai.starters : localStarters()).slice(0, 2);
