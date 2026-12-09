@@ -25,6 +25,7 @@ import "./settings.js";
 import "./resync.js";
 import "./handoff.js";
 import "./tools.js";
+import "./updates.js";
 import { drafts, loadDraft, restoreDraftRefs, saveDrafts, savedDrafts, sweepUploads } from "./drafts.js";
 import { handoffToken, openFromLocation } from "./handoff.js";
 import { loadRemote } from "./hermes.js";

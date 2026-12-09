@@ -41,4 +41,5 @@ export function jam(cls = "") {
 const serverConfig = JSON.parse(document.getElementById("jammy-config")?.textContent || "{}");
 export const toolSafety = serverConfig.toolSafety === true;
 export const nativeGoals = serverConfig.nativeGoals === true;
+export const appUpdates = serverConfig.appUpdates === true;
 export const CHAT_URL = "/v1/chat/completions";

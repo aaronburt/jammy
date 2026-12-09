@@ -145,6 +145,13 @@
     <button class="icon-btn" id="closeSettings" type="button" aria-label="Close settings"><svg width="20" height="20"><use href="#i-x"/></svg></button>
   </header>
   <div class="content">
+    <div class="update-settings" id="updateSettings" hidden>
+      <div class="group">App updates</div>
+      <div class="field">
+        <div class="row"><button class="btn" type="button" id="updateJammy" aria-describedby="updateStatus">Update Jammy</button></div>
+        <span class="help" id="updateStatus" role="status">Jammy may briefly restart to apply an update.</span>
+      </div>
+    </div>
     <div class="group">Connection</div>
     <div class="field">
       <label for="sModel">Model name</label>
