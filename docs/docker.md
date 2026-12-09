@@ -14,8 +14,11 @@ browser ──► jammy container :8080 ──► /            Jammy page
 
 ```
 jammy/
-├── web/index.html            the page (the image copies it in at build time)
-├── server/                   the Rocket server (Cargo.toml, Cargo.lock, src/main.rs)
+├── web/                      the page (the image copies it in at build time)
+│   ├── index.html
+│   └── assets/               jammy.css, js/ (ES modules, no build step), vendor/, fonts/
+├── server/                   the Rocket server (Cargo.toml, Cargo.lock, src/)
+├── hermes/                   optional Hermes plugins: jammy-safety, jammy-progressive
 ├── Dockerfile                multi-stage: Rust build -> alpine runtime
 ├── docker-compose.yml        runs the published image
 ├── docker-compose.build.yml  builds the image from source instead
@@ -50,10 +53,12 @@ All Hermes settings come from `.env`, never from the page:
 | `HERMES_API_KEY` | The API server key. The server adds `Authorization: Bearer …` itself, so it never reaches the browser. |
 | `HERMES_MODEL` | Optional. Forces the model name in chat requests. |
 
-The endpoint and key fields are hidden in Jammy's Settings in this setup.
-After editing `.env`, run `docker compose up -d` to apply it.
+The page never holds the endpoint or key. After editing `.env`, run
+`docker compose up -d` to apply it.
 
-After changing `web/index.html`, rebuild with the two-file command above.
+After changing anything in `web/`, rebuild with the two-file command above. To
+work on the page without rebuilding, run the server from `server/` with
+`JAMMY_WEB=../web cargo run` and reload the browser after each change.
 
 Without compose:
 
@@ -130,11 +135,12 @@ empty and let your reverse proxy send the Authorization header.
 
 ## What the server does
 
-- `GET /` serves the page, patched when the server starts: it always calls
-  this server's own `/v1/chat/completions` (ignoring any saved endpoint), and
-  the endpoint and key fields are hidden. It refuses to start if the page no
-  longer contains the text it patches, so a future page edit can't silently
-  break it.
+- `GET /` serves the page with a small JSON config block filled in when the
+  server starts (whether tool safety and goals are enabled). It refuses to
+  start if the page has no config block. `/assets/*` serves the page's
+  scripts, styles and fonts.
+- Every response carries a Content Security Policy that only allows the
+  page's own scripts, styles and fonts, and connections back to this server.
 - `/v1/*` (GET and POST) is forwarded to `HERMES_URL`. The response is passed
   through as it arrives. Bodies are capped at 20 MiB. The query string and the
   `X-Hermes-Session-Id` header are passed on.

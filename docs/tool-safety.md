@@ -56,7 +56,11 @@ provider and model as the main chat model.
 
 Restart the Hermes gateway. Set `JAMMY_TOOL_SAFETY=1` in Jammy's `.env` and
 recreate the Jammy container. Jammy checks for the plugin and approval API before
-starting a reply.
+starting a reply, and trusts a successful check for one minute.
+
+The plugin reads a few of Hermes's internal approval functions. If a Hermes
+release renames one, the plugin refuses to load and names what is missing, and
+Jammy holds replies until the plugin is updated.
 
 Use the permissions selector in the composer toolbar. **Auto** is the default.
 Each configured read that the reviewer clears can proceed.

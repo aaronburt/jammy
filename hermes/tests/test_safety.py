@@ -89,3 +89,48 @@ class ToolSafetyTests(unittest.TestCase):
         ):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 safety.load_policy(value)
+
+
+class HermesInternalsTests(unittest.TestCase):
+    class Context:
+        def __init__(self, mode="manual"):
+            self.mode = mode
+
+        def _get_approval_mode(self):
+            return self.mode
+
+        def _get_approval_transport_config(self):
+            return ("builtin",)
+
+        def get_current_session_key(self):
+            return "session"
+
+    class Gate:
+        def _yolo_active(self):
+            return False
+
+        def _presence(self):
+            return (None, None, True, False)
+
+        def _gateway_notify_cb(self, key):
+            return object()
+
+    def test_missing_internals_fail_when_the_plugin_loads(self):
+        context = self.Context()
+        context._get_approval_mode = None
+        with self.assertRaisesRegex(RuntimeError, "approval.context._get_approval_mode"):
+            safety.check_internals({"approval.context": context, "approval.gate": self.Gate()})
+        safety.check_internals({"approval.context": self.Context(), "approval.gate": self.Gate()})
+
+    def test_approval_check_reads_hermes_state(self):
+        self.assertTrue(safety.approval_check(self.Context(), self.Gate())())
+        self.assertFalse(safety.approval_check(self.Context("auto"), self.Gate())())
+
+    def test_a_changed_internal_blocks_instead_of_crashing(self):
+        gate = self.Gate()
+        gate._presence = lambda: (None, None)
+        with self.assertLogs(safety.LOG, "ERROR"):
+            can_ask = safety.approval_check(self.Context(), gate)
+            self.assertFalse(can_ask())
+        self.assertFalse(can_ask())
+
