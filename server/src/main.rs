@@ -18,6 +18,7 @@ mod goals;
 mod outputs;
 mod replies;
 mod safety;
+mod updates;
 
 use futures_util::TryStreamExt;
 use rocket::data::{Data, ToByteUnit};
@@ -94,11 +95,11 @@ impl<'r> FromRequest<'r> for Fwd {
 const CONFIG_SLOT: &str = r#"<script id="jammy-config" type="application/json">{}</script>"#;
 
 /// Fill in the page's config block. Fails at startup if the page has no config block.
-fn render_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<String, String> {
+fn render_page(html: &str, tool_safety: bool, native_goals: bool, app_updates: bool) -> Result<String, String> {
     if html.matches(CONFIG_SLOT).count() != 1 {
         return Err(format!("the page must contain {CONFIG_SLOT} exactly once"));
     }
-    let config = serde_json::json!({ "toolSafety": tool_safety, "nativeGoals": native_goals })
+    let config = serde_json::json!({ "toolSafety": tool_safety, "nativeGoals": native_goals, "appUpdates": app_updates })
         .to_string()
         .replace('<', "\\u003c");
     let block = format!(r#"<script id="jammy-config" type="application/json">{config}</script>"#);
@@ -304,7 +305,11 @@ fn rocket() -> _ {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
-    let page = render_page(&raw, tool_safety, goals.is_some()).unwrap_or_else(|e| {
+    let updater = updates::Updater::from_env().unwrap_or_else(|e| {
+        eprintln!("jammy: {e}");
+        std::process::exit(1);
+    });
+    let page = render_page(&raw, tool_safety, goals.is_some(), updater.is_some()).unwrap_or_else(|e| {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
@@ -350,6 +355,8 @@ fn rocket() -> _ {
         .mount("/api/reply", routes![replies::start, replies::read, replies::stop, replies::decide])
         .mount("/api/outputs", routes![outputs::download])
         .mount("/api/goals", routes![goals::status])
+        .manage(updater)
+        .mount("/api/update", routes![updates::status, updates::start])
         .manage(handoff::Handoffs::default())
         .mount("/api/handoff", routes![handoff::create, handoff::claim])
 }
@@ -361,12 +368,12 @@ mod tests {
     #[test]
     fn the_config_block_is_filled_in_once_and_cannot_break_out_of_its_script() {
         let page = format!("<head>{CONFIG_SLOT}</head>");
-        let rendered = render_page(&page, true, false).unwrap();
+        let rendered = render_page(&page, true, false, true).unwrap();
         assert_eq!(
             rendered,
-            r#"<head><script id="jammy-config" type="application/json">{"nativeGoals":false,"toolSafety":true}</script></head>"#
+            r#"<head><script id="jammy-config" type="application/json">{"appUpdates":true,"nativeGoals":false,"toolSafety":true}</script></head>"#
         );
-        assert!(render_page("<head></head>", false, false).is_err());
-        assert!(render_page(&format!("{CONFIG_SLOT}{CONFIG_SLOT}"), false, false).is_err());
+        assert!(render_page("<head></head>", false, false, false).is_err());
+        assert!(render_page(&format!("{CONFIG_SLOT}{CONFIG_SLOT}"), false, false, false).is_err());
     }
 }
