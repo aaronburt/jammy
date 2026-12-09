@@ -393,6 +393,10 @@ button { cursor: pointer; }
 .context-list small { display: block; color: var(--muted); }
 .test-out { font-size: 13px; padding: 9px 13px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); }
 .test-out.ok { color: var(--ok); } .test-out.err { color: var(--err); }
+.update-settings { display: grid; gap: 16px; }
+.update-settings .btn { min-height: 44px; }
+.update-settings .btn:disabled { cursor: wait; color: var(--muted); border-color: var(--line); }
+.update-settings .help.err { color: var(--err); }
 .drawer > footer { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
 .note { font-size: 12.5px; color: var(--muted); background: var(--accent-soft); border-radius: 12px; padding: 11px 13px; }
 .note code { font: 12px var(--f-mono); color: var(--fg); }
@@ -666,6 +670,13 @@ button { cursor: pointer; }
     <button class="icon-btn" id="closeSettings" type="button" aria-label="Close settings"><svg width="20" height="20"><use href="#i-x"/></svg></button>
   </header>
   <div class="content">
+    <div class="update-settings" id="updateSettings" hidden>
+      <div class="group">App updates</div>
+      <div class="field">
+        <div class="row"><button class="btn" type="button" id="updateJammy" aria-describedby="updateStatus">Update Jammy</button></div>
+        <span class="help" id="updateStatus" role="status">Jammy may briefly restart to apply an update.</span>
+      </div>
+    </div>
     <div class="group">Connection</div>
     <div class="field">
       <label for="sEndpoint">Hermes endpoint</label>
@@ -782,6 +793,7 @@ button { cursor: pointer; }
   const servedByJammy = false;
   const toolSafety = false;
   const nativeGoals = false;
+  const appUpdates = false;
   let settings = Object.assign({
     endpoint: "http://127.0.0.1:8642/v1/chat/completions", key: "", model: "hermes-agent",
     persona: true, prompt: DEFAULT_PERSONA, name: "", aiGreet: true, aiFollow: true, thinkView: "auto", keepInHermes: true, showHermes: true, autoCompact: false, compactKeep: 20, mood: "quick", flavour: "raspberry", demo: onClaudeHost,
@@ -2814,6 +2826,7 @@ button { cursor: pointer; }
 
   // ---------- Settings ----------
   const drawer = $("drawer"), scrim = $("scrim"), app = $("app");
+  $("updateSettings").hidden = !appUpdates;
   function openSettings() {
     $("toolSafetyStatus").hidden = !toolSafety;
     $("sEndpoint").value = settings.endpoint; $("sKey").value = settings.key; $("sModel").value = settings.model; $("sName").value = settings.name;
@@ -2840,6 +2853,54 @@ button { cursor: pointer; }
     Object.assign(settings, f); persist(); closeSettings(); sidOff = false; resetRemote(); renderAll(); loadRemote();
   };
   $("toggleKey").onclick = () => { const k = $("sKey"); const show = k.type === "password"; k.type = show ? "text" : "password"; $("toggleKey").textContent = show ? "Hide" : "Show"; };
+  const updateButton = $("updateJammy"), updateStatus = $("updateStatus");
+  function showUpdateStatus(text, error = false) {
+    if (updateStatus.textContent !== text) updateStatus.textContent = text;
+    updateStatus.classList.toggle("err", error);
+  }
+  async function requestUpdate(method) {
+    const response = await fetch("/api/update", {
+      method, headers: { "X-Jammy-Update": "1" }, mode: "same-origin", cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error("Updater unavailable");
+    return response.text();
+  }
+  updateButton.onclick = async () => {
+    if (updateButton.dataset.reload) { location.reload(); return; }
+    updateButton.disabled = true;
+    const progress = { pulling: "Checking for a newer image…", restarting: "Restarting Jammy…" };
+    showUpdateStatus(progress.pulling);
+    try {
+      let state = await requestUpdate("POST");
+      const deadline = Date.now() + 9 * 60 * 1000;
+      if (progress[state]) showUpdateStatus(progress[state]);
+      while (progress[state] && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        try {
+          state = await requestUpdate("GET");
+          if (progress[state]) showUpdateStatus(progress[state]);
+        } catch {
+          showUpdateStatus("Waiting for Jammy to reconnect…");
+        }
+      }
+      if (state === "updated") {
+        showUpdateStatus("Update installed. Reload to use the new version.");
+        updateButton.dataset.reload = "1";
+        updateButton.textContent = "Reload Jammy";
+      } else if (state === "current") {
+        showUpdateStatus("Jammy is already up to date.");
+      } else if (state === "restored") {
+        showUpdateStatus("The new image could not start. Jammy restored the previous version.", true);
+      } else {
+        showUpdateStatus("Could not complete the update. Check the updater logs on the Docker host.", true);
+      }
+    } catch {
+      showUpdateStatus("Could not reach the updater. Check that it’s running on the Docker host.", true);
+    } finally {
+      updateButton.disabled = false;
+    }
+  };
   $("testBtn").onclick = async () => {
     const f = readForm(); const out = $("testOut"); out.hidden = false; out.className = "test-out"; out.textContent = "Checking…";
     let url; try { url = new URL(f.endpoint); url.pathname = url.pathname.replace(/\/chat\/completions\/?$/, "/models"); } catch { out.className = "test-out err"; out.textContent = "That endpoint isn't a valid URL."; return; }

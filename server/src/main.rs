@@ -15,6 +15,7 @@ mod goals;
 mod outputs;
 mod replies;
 mod safety;
+mod updates;
 
 use futures_util::TryStreamExt;
 use rocket::data::{Data, ToByteUnit};
@@ -86,11 +87,12 @@ impl<'r> FromRequest<'r> for Fwd {
 
 /// Patch the page: default endpoint -> same origin, and tell it whether the
 /// server holds the key. Fails at startup if the page changed shape.
-fn patch_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<String, String> {
+fn patch_page(html: &str, tool_safety: bool, native_goals: bool, app_updates: bool) -> Result<String, String> {
     let mut s = html.replace("\r\n", "\n");
     let safety = format!("const toolSafety = {tool_safety};");
     let goals = format!("const nativeGoals = {native_goals};");
-    let swaps: [(&str, &str); 9] = [
+    let updates = format!("const appUpdates = {app_updates};");
+    let swaps: [(&str, &str); 10] = [
         // Endpoint and key come from .env on the server, so the page never
         // holds them: hide those two Settings fields.
         (
@@ -120,6 +122,7 @@ fn patch_page(html: &str, tool_safety: bool, native_goals: bool) -> Result<Strin
         ),
         ("const toolSafety = false;", &safety),
         ("const nativeGoals = false;", &goals),
+        ("const appUpdates = false;", &updates),
         (
             "</head>",
             "<style>[hidden]{display:none!important}</style>\n</head>",
@@ -308,7 +311,11 @@ fn rocket() -> _ {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
-    let page = patch_page(&raw, tool_safety, goals.is_some()).unwrap_or_else(|e| {
+    let updater = updates::Updater::from_env().unwrap_or_else(|e| {
+        eprintln!("jammy: {e}");
+        std::process::exit(1);
+    });
+    let page = patch_page(&raw, tool_safety, goals.is_some(), updater.is_some()).unwrap_or_else(|e| {
         eprintln!("jammy: {e}");
         std::process::exit(1);
     });
@@ -338,6 +345,8 @@ fn rocket() -> _ {
         .mount("/api/reply", routes![replies::start, replies::read, replies::stop, replies::decide])
         .mount("/api/outputs", routes![outputs::download])
         .mount("/api/goals", routes![goals::status])
+        .manage(updater)
+        .mount("/api/update", routes![updates::status, updates::start])
         .manage(handoff::Handoffs::default())
         .mount("/api/handoff", routes![handoff::create, handoff::claim])
 }

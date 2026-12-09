@@ -40,6 +40,26 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 To update the published image: `docker compose pull && docker compose up -d`.
 
+### Update from Settings
+
+The published Compose deployment can update Jammy from **Settings → App updates**.
+Run the updater on the Docker host from the directory where you run Compose.
+It needs Python 3 and the same Docker access and Compose settings you use to deploy Jammy.
+
+1. Generate a token with `python3 -c "import secrets; print(secrets.token_hex(32))"`.
+2. Set `JAMMY_UPDATER_TOKEN` to that token in `.env` and set
+   `JAMMY_UPDATER_URL=http://host.docker.internal:8765/update`.
+3. Start the updater with `python3 scripts/jammy-updater.py --bind 172.17.0.1`.
+   Use the Docker host address that `host.docker.internal` resolves to inside Jammy
+   if it differs from `172.17.0.1`. Keep the updater running on the host.
+4. Recreate Jammy once with `docker compose up -d` to apply the settings.
+   If the deployment predates the button, pull the published image before this step.
+
+**Update Jammy** pulls the published image and recreates the `jammy` service
+only when the image changes. It waits for the replacement to become healthy
+and tries to restore the previous image if startup fails. The button is available
+to users who can access Jammy, so use your reverse proxy's login for shared deployments.
+
 Open http://localhost:8080.
 
 All Hermes settings come from `.env`, never from the page:
